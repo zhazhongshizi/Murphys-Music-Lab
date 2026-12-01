@@ -71,7 +71,7 @@ rusqlite = { version = "=0.40.1", features = ["bundled", "backup"] }
 semver = "=1.0.28"
 reqwest = { version = "=0.12.28", features = ["blocking", "stream"] }
 futures-util = "=0.3.32"
-image = { version = "=0.25.10", default-features = false, features = ["png", "webp"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "webp", "jpeg"] }
 lofty = "=0.25.1"
 rfd = "=0.17.2"
 serde = { version = "1", features = ["derive"] }
@@ -98,6 +98,8 @@ windows = { version = "=0.61.3", features = [
   "Storage",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Security_Credentials",
   "Win32_Security_Cryptography",
@@ -109,6 +111,7 @@ windows = { version = "=0.61.3", features = [
   "Win32_System_Variant",
   "Win32_System_WinRT",
   "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Shell_PropertiesSystem",
   "System_Profile",
 ] }

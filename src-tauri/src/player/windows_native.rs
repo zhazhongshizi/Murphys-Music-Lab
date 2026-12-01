@@ -1205,6 +1205,7 @@ impl NativeWorker {
     }
 
     fn set_smtc_artwork(&mut self, artwork: SmtcArtworkFile) -> windows::core::Result<()> {
+        crate::windows_taskbar::publish_artwork(Some(artwork.path()));
         let path = HSTRING::from(artwork.path().to_string_lossy().as_ref());
         let file = StorageFile::GetFileFromPathAsync(&path)?.get()?;
         let reference = RandomAccessStreamReference::CreateFromFile(&file)?;
@@ -1217,6 +1218,7 @@ impl NativeWorker {
     }
 
     fn clear_smtc_artwork(&mut self) {
+        crate::windows_taskbar::publish_artwork(None);
         let _ = self.smtc.DisplayUpdater().and_then(|updater| {
             updater.SetThumbnail(Option::<&RandomAccessStreamReference>::None)?;
             updater.Update()
@@ -1588,11 +1590,12 @@ fn update_snapshot<R>(
     snapshot: &Arc<RwLock<PlayerSnapshot>>,
     update: impl FnOnce(&mut PlayerSnapshot) -> R,
 ) -> R {
-    update(
-        &mut snapshot
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    let mut state = snapshot
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let result = update(&mut state);
+    crate::windows_taskbar::publish_player(&state);
+    result
 }
 
 fn update_if_current(

@@ -13,6 +13,8 @@ mod file_logging;
 mod global_shortcuts;
 #[cfg(windows)]
 mod windows_app_identity;
+#[cfg(windows)]
+mod windows_taskbar;
 pub mod library;
 mod listening_analytics;
 pub mod listening_stats;
@@ -1148,6 +1150,9 @@ pub fn run() {
                 desktop::install_tray(app.handle())?;
                 if !release_smoke::active() {
                     global_shortcuts::install(app.handle())?;
+                    if windows_taskbar::install(app.handle()).is_err() {
+                        file_logging::event("windows_taskbar_install_failed");
+                    }
                 }
                 if release_smoke::active() {
                     for config in &app.config().app.windows {
