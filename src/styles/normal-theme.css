@@ -28,6 +28,139 @@
     radial-gradient(ellipse at 90% 85%, color-mix(in srgb, var(--cover-vibrant) 20%, transparent), transparent 70%),
     var(--cover-surface-base);
 }
+.app-shell.app-shell--normal .normal-shell-underlay {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  display: grid;
+  grid-template-rows: var(--header-height) minmax(0, 1fr) var(--player-height);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  transition: opacity 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.app-shell.app-shell--normal[data-view="lyrics"] .normal-shell-underlay {
+  opacity: 0;
+  pointer-events: none;
+}
+.app-shell.app-shell--normal .app-shell__content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+.app-shell.app-shell--normal .normal-view-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  position: relative;
+}
+.app-shell.app-shell--normal .normal-view-layer {
+  grid-area: 1 / 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="exit-to-library"] {
+  z-index: 1;
+  pointer-events: none;
+  animation: normal-plane-fade-out 240ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="exit-to-library"] :is(.stage__metadata, .stage__quality, .stage__spine, .stage-lyrics-panel) {
+  animation: normal-stage-details-out 220ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-stage"] {
+  z-index: 2;
+  animation: normal-plane-fade-in 340ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-stage"] .library-sidebar {
+  animation: normal-library-sidebar-in 380ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-stage"] .catalog-pane {
+  animation: normal-library-pane-in 420ms 24ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="exit-to-stage"] {
+  z-index: 1;
+  pointer-events: none;
+  animation: normal-library-exit 240ms cubic-bezier(0.32, 0, 0.67, 0) forwards;
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-library"] {
+  z-index: 2;
+  animation: normal-plane-fade-in 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-library"] :is(.stage__metadata, .stage__quality) {
+  animation: normal-stage-meta-in 420ms 45ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.app-shell.app-shell--normal .normal-view-layer[data-plane-state="enter-from-library"] .stage-lyrics-panel {
+  animation: normal-stage-lyrics-in 440ms 35ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.app-shell.app-shell--normal .top-bar__nav {
+  animation: normal-topbar-pill-in 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.app-shell.app-shell--normal .top-bar .back-button {
+  animation: normal-topbar-back-in 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes normal-plane-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes normal-plane-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes normal-stage-details-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate3d(0, -10px, 0); }
+}
+@keyframes normal-library-sidebar-in {
+  from { opacity: 0; transform: translate3d(-12px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes normal-library-pane-in {
+  from { opacity: 0; transform: translate3d(0, 14px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes normal-library-exit {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translate3d(0, 16px, 0); }
+}
+@keyframes normal-stage-meta-in {
+  from { opacity: 0; transform: translate3d(0, 12px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes normal-stage-lyrics-in {
+  from { opacity: 0; transform: translate3d(14px, 8px, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes normal-topbar-pill-in {
+  from { opacity: 0; transform: translate3d(-8px, 0, 0) scale(0.95); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes normal-topbar-back-in {
+  from { opacity: 0; transform: translate3d(8px, 0, 0) scale(0.95); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell.app-shell--normal .normal-shell-underlay {
+    transition: none;
+  }
+  .app-shell.app-shell--normal .normal-view-layer,
+  .app-shell.app-shell--normal .normal-view-layer .library-sidebar,
+  .app-shell.app-shell--normal .normal-view-layer .catalog-pane,
+  .app-shell.app-shell--normal .normal-view-layer .stage__metadata,
+  .app-shell.app-shell--normal .normal-view-layer .stage__quality,
+  .app-shell.app-shell--normal .normal-view-layer .stage-lyrics-panel,
+  .app-shell.app-shell--normal .top-bar__nav,
+  .app-shell.app-shell--normal .top-bar .back-button {
+    animation: none !important;
+  }
+}
 .app-shell.app-shell--normal .top-bar {
   margin: 12px 18px 0;
   padding-inline: 18px 10px;
@@ -107,7 +240,14 @@
 /* Only the desktop bar morphs when switching between stage and library. */
 .app-shell.app-shell--normal:not(.remote-shell) .player-bar:is([data-variant="stage"], [data-variant="dock"]) {
   border-radius: 28px;
-  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1), padding 220ms ease, background 350ms ease, border-color 350ms ease;
+  transition: background 350ms ease, border-color 350ms ease;
+}
+.app-shell.app-shell--normal:not(.remote-shell) .player-bar[data-variant="dock"] .player-bar__track-meta {
+  animation: normal-player-track-in 380ms 40ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@keyframes normal-player-track-in {
+  from { opacity: 0; transform: translate3d(-8px, 0, 0); }
+  to { opacity: 1; transform: none; }
 }
 /* Desktop NormalMode morphs between centered stage capsule ("stage") and full-width library bar ("dock"); Remote ("remote") keeps base + remote.css layout. */
 .app-shell.app-shell--normal:not(.remote-shell) .player-bar[data-variant="stage"] {
@@ -432,7 +572,34 @@ body:has(.app-shell.app-shell--normal) > .playlist-picker__menu {
 body:has(.app-shell.app-shell--normal[data-cover-tone="light"]) > .playlist-picker__menu { background: rgb(238 244 251 / 95%); color: var(--paper); border-color: var(--line); }
 
 .stage-lyrics-panel { min-width: 0; height: 100%; min-height: 0; }
-.stage-lyrics-panel__lyrics { height: 100%; }
+.stage-lyrics-panel__lyrics { position: relative; height: 100%; }
+.stage-lyrics-panel__expand {
+  position: absolute;
+  right: 10px;
+  bottom: 12px;
+  z-index: 6;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--glass-edge);
+  border-radius: 50%;
+  background: var(--glass-fill);
+  color: var(--paper-muted);
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 200ms ease, transform 220ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+.stage-lyrics-panel__expand:hover,
+.stage-lyrics-panel__expand:focus-visible {
+  opacity: 1;
+  color: var(--paper);
+  background: color-mix(in srgb, var(--paper) 14%, var(--glass-fill));
+  border-color: color-mix(in srgb, var(--paper) 34%, var(--glass-edge));
+  transform: scale(1.07);
+  outline: none;
+}
 .stage-lyrics-panel__edge { position: absolute; right: 0; top: 12%; bottom: 12%; width: 64px; display: flex; align-items: center; justify-content: center; }
 .stage-lyrics-panel__toggle { display: grid; place-items: center; width: 40px; height: 68px; padding: 0; border: 1px solid transparent; border-radius: 24px; background: transparent; color: var(--paper-muted); opacity: 0; transform: translateX(6px); transition: opacity 320ms ease, transform 320ms ease, background 180ms ease; }
 .stage-lyrics-panel__edge:hover .stage-lyrics-panel__toggle,

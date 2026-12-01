@@ -66,7 +66,7 @@ schema 为载荷形状的真相源，constants 为方法和平台 profile 的真
 | 曲库 | `library.containers`、`library.tracks/videos`、`library.likes` | 两来源容器，网易歌曲/B 站视频，网易喜欢列表 |
 | 喜欢/订阅 | `library.setLiked/setSubscribed` | 仅网易；boolean 表达目标状态 |
 | 容器写入 | `library.addItems/removeItems` | 网易 songId 或 B 站 bvid，不可混合来源或资源种类；每次 1–100 个唯一项目 |
-| 歌词 | `lyrics.get` | 仅网易；原文/翻译/罗马音 LRC，缺失用 null |
+| 歌词 | `lyrics.get` | 仅网易；原文/翻译/罗马音 LRC，缺失用 null；有逐字 `yrc` 时额外提供可选 `wordTimed` |
 | 字幕 | `subtitles.get` | 仅 B 站；按 `videoPart` (`bvid`, `cid`) 读取单轨规范化结构化字幕 |
 | 播放 | `playback.resolve` | raw song 或 videoPart；B 站只接受 auto/aac，网易只接受 auto/flac/320k/128k |
 

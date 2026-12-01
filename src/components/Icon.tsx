@@ -11,11 +11,14 @@ export type IconName = GeneratedIconName
   | "cassette-add"
   | "cassette-heart"
   | "check"
+  | "chevron-left"
+  | "chevron-right"
   | "cloud"
   | "copy"
   | "down"
   | "edit"
   | "eject"
+  | "expand"
   | "eye"
   | "heart"
   | "folder-music"
@@ -78,11 +81,14 @@ export function Icon({ name, size = 20 }: IconProps) {
     "cassette-add": <><path d="M11 17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5M9.8 9h4.4M17.5 14v7M14 17.5h7" /><circle cx="8" cy="9" r="1.8" /><circle cx="16" cy="9" r="1.8" /></>,
     "cassette-heart": <><path d="M10.5 17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5M9.8 9h4.4" /><circle cx="8" cy="9" r="1.8" /><circle cx="16" cy="9" r="1.8" /><path d="m17.5 21.3-3.4-3.3a2.2 2.2 0 0 1 3.1-3.1l.3.3.3-.3a2.2 2.2 0 0 1 3.1 3.1Z" fill="currentColor" strokeWidth="1.2" /></>,
     check: <path d="m5 12.5 4.5 4.5L19 7" />,
+    "chevron-left": <path d="m14.5 6.5-5.5 5.5 5.5 5.5" />,
+    "chevron-right": <path d="m9.5 6.5 5.5 5.5-5.5 5.5" />,
     cloud: <path d="M17.5 19H7a4.5 4.5 0 0 1-.4-8.98A6 6 0 0 1 18.2 8.6 4 4 0 0 1 17.5 19Z" />,
     copy: <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
     down: <path d="m8 10 4 4 4-4" />,
     edit: <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />,
     eject: <path d="m12 6 7 8H5l7-8ZM5 18h14" />,
+    expand: <path d="M15 3h6v6M9 21H3v-6M21 3l-6.8 6.8M3 21l6.8-6.8" />,
     eye: <><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="2.5" /></>,
     heart: <path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z" />,
     "folder-music": <><path d="M21 18V8a2 2 0 0 0-2-2h-7l-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2ZM11 15v-5l6-1v5M11 10l6-1" /><ellipse cx="9.5" cy="15.5" rx="1.5" ry="1" /><ellipse cx="15.5" cy="14.5" rx="1.5" ry="1" /></>,

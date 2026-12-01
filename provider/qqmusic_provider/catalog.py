@@ -71,6 +71,12 @@ class QQMusicCatalogSource:
         try:
             request = self._build_request(operation, params)
             raw = await request
+            if (
+                operation == "lyrics.get"
+                and isinstance(raw, Mapping)
+                and not raw.get("lyric")
+            ):
+                raw = await self._build_request(operation, params, qrc=False)
         except Exception as error:
             raise _map_upstream_error(error) from None
         if not isinstance(raw, Mapping):
@@ -81,7 +87,9 @@ class QQMusicCatalogSource:
         if self._owns_session:
             await self._session.close()
 
-    def _build_request(self, operation: str, params: Mapping[str, object]) -> Awaitable[object]:
+    def _build_request(
+        self, operation: str, params: Mapping[str, object], *, qrc: bool = True
+    ) -> Awaitable[object]:
         from qqmusic_api.core.request import CgiRequest, HttpRequest
         from qqmusic_api.modules.search import SearchType
 
@@ -155,7 +163,9 @@ class QQMusicCatalogSource:
                 num=cast("int", params["pageSize"]),
             )
         elif operation == "lyrics.get":
-            request = client.lyric.get_lyric(cast("str", params["id"]), trans=True, roma=True)
+            request = client.lyric.get_lyric(
+                cast("str", params["id"]), qrc=qrc, trans=True, roma=True
+            )
         else:  # pragma: no cover - runtime allowlist prevents this
             raise CatalogFailure(CatalogFailureCode.INVALID_PARAMS)
         return cast(

@@ -73,6 +73,25 @@ export function QueueDrawer({ open, onClose, editable = true, presentation = "dr
   }, [queue, searchQuery]);
   const pageCount = Math.max(1, Math.ceil(filteredQueue.length / QUEUE_PAGE_SIZE));
   const currentPage = Math.min(rhinePage, pageCount);
+  const [pageDraft, setPageDraft] = useState(() => String(currentPage));
+  useEffect(() => {
+    setPageDraft(String(currentPage));
+  }, [currentPage]);
+  function commitPageDraft(raw = pageDraft) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setPageDraft(String(currentPage));
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) {
+      setPageDraft(String(currentPage));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(pageCount, parsed));
+    setRhinePage(clamped);
+    setPageDraft(String(clamped));
+  }
   const pageOffset = (currentPage - 1) * QUEUE_PAGE_SIZE;
   const visibleQueue = useMemo(() => filteredQueue.slice(pageOffset, pageOffset + QUEUE_PAGE_SIZE), [filteredQueue, pageOffset]);
   const checkedVideoIds = useRef(new Set<string>());
@@ -530,11 +549,75 @@ export function QueueDrawer({ open, onClose, editable = true, presentation = "dr
         {clearUndoBanner}
         {hasPlaybackTransport() && <SavedQueues compact />}
         {queueList}
-        {pageCount > 1 && <nav className="queue-drawer__pages" aria-label="队列分页">
-          <button type="button" disabled={currentPage <= 1} onClick={() => setRhinePage(page => page - 1)}>上一页</button>
-          <span>第 {currentPage} / {pageCount} 页</span>
-          <button type="button" disabled={currentPage >= pageCount} onClick={() => setRhinePage(page => page + 1)}>下一页</button>
-        </nav>}
+        {pageCount > 1 && (
+          <nav className="queue-drawer__pages" aria-label="队列分页">
+            <Tooltip content="上一页">
+              <button
+                type="button"
+                className="queue-drawer__page-btn"
+                aria-label="上一页"
+                disabled={currentPage <= 1}
+                onClick={() => setRhinePage((page) => Math.max(1, page - 1))}
+              >
+                <Icon name="chevron-left" size={16} />
+              </button>
+            </Tooltip>
+            <form
+              className="queue-drawer__page-jump"
+              onSubmit={(event) => {
+                event.preventDefault();
+                commitPageDraft();
+              }}
+            >
+              <span className="queue-drawer__page-text" aria-hidden="true">第</span>
+              <input
+                aria-label="跳转页码"
+                className="queue-drawer__page-input"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                type="text"
+                value={pageDraft}
+                style={{ width: `${Math.max(2, String(pageCount).length) + 1.6}ch` }}
+                onChange={(event) => {
+                  setPageDraft(event.target.value.replace(/\D+/g, "").slice(0, 5));
+                }}
+                onFocus={(event) => event.currentTarget.select()}
+                onBlur={() => commitPageDraft()}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && pageDraft !== String(currentPage)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setPageDraft(String(currentPage));
+                    return;
+                  }
+                  if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const next = Math.min(pageCount, currentPage + 1);
+                    setRhinePage(next);
+                    setPageDraft(String(next));
+                  } else if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    const next = Math.max(1, currentPage - 1);
+                    setRhinePage(next);
+                    setPageDraft(String(next));
+                  }
+                }}
+              />
+              <span className="queue-drawer__page-text">/ {pageCount} 页</span>
+            </form>
+            <Tooltip content="下一页">
+              <button
+                type="button"
+                className="queue-drawer__page-btn"
+                aria-label="下一页"
+                disabled={currentPage >= pageCount}
+                onClick={() => setRhinePage((page) => Math.min(pageCount, page + 1))}
+              >
+                <Icon name="chevron-right" size={16} />
+              </button>
+            </Tooltip>
+          </nav>
+        )}
         {dragPreview}
         <p aria-live="polite" className="sr-only">
           {drag.announcement}

@@ -1,6 +1,6 @@
 import { createSchemaGuards } from "./schemaGuards";
 import { hasPlaybackTransport, invokePlayback } from "./playbackTransport";
-import type { LyricSource, LyricTimeline, TimedLyricLine } from "../contracts/lyrics";
+import type { LyricSource, LyricTimeline, TimedLyricLine, TimedLyricWord } from "../contracts/lyrics";
 
 export const LYRICS_COMMAND = "lyrics_get" as const;
 
@@ -17,11 +17,15 @@ export class LyricsAdapterError extends Error {
 const TIMELINE_REQUIRED_KEYS = ["generation", "trackId", "lines"] as const;
 const TIMELINE_OPTIONAL_KEYS = ["source", "timelineEndMs"] as const;
 const LINE_REQUIRED_KEYS = ["atMs", "original"] as const;
-const LINE_OPTIONAL_KEYS = ["endMs", "translation", "romanization"] as const;
+const LINE_OPTIONAL_KEYS = ["endMs", "words", "translation", "romanization"] as const;
+const WORD_REQUIRED_KEYS = ["text", "atMs", "durationMs"] as const;
+const WORD_OPTIONAL_KEYS = [] as const;
 const VALID_SOURCES: ReadonlySet<LyricSource> = new Set(["bilibiliSubtitle", "bilibiliAiSubtitle"]);
 // Provider-scoped IDs such as `netease:track:123` contain colons.
 const TRACK_ID = /^[A-Za-z0-9_:-]+$/;
 const MAX_LINES = 5_000;
+const MAX_WORDS_PER_LINE = 256;
+const MAX_WORD_BYTES = 256;
 const MAX_END_MS = 86_400_000;
 const encoder = new TextEncoder();
 
@@ -46,6 +50,22 @@ function parseSource(value: unknown): LyricSource {
   return value as LyricSource;
 }
 
+function parseWord(value: unknown): TimedLyricWord {
+  const record = recordGuard(value, WORD_REQUIRED_KEYS, WORD_OPTIONAL_KEYS);
+  const text = boundedText(record.text, MAX_WORD_BYTES);
+  const atMs = unsigned(record.atMs);
+  const durationMs = unsigned(record.durationMs);
+  if (atMs > MAX_END_MS || durationMs > MAX_END_MS) return invalid();
+  return { text, atMs, durationMs };
+}
+
+function parseWords(value: unknown): readonly TimedLyricWord[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_WORDS_PER_LINE) {
+    return invalid();
+  }
+  return value.map(parseWord);
+}
+
 function parseLine(value: unknown): TimedLyricLine {
   const record = recordGuard(value, LINE_REQUIRED_KEYS, LINE_OPTIONAL_KEYS);
   const atMs = unsigned(record.atMs);
@@ -54,12 +74,14 @@ function parseLine(value: unknown): TimedLyricLine {
     endMs = unsigned(record.endMs);
     if (endMs <= atMs || endMs > MAX_END_MS) return invalid();
   }
+  const hasWords = "words" in record;
   const hasTranslation = "translation" in record;
   const hasRomanization = "romanization" in record;
   return {
     atMs,
     ...(endMs !== undefined ? { endMs } : {}),
     original: boundedText(record.original, 512),
+    ...(hasWords ? { words: parseWords(record.words) } : {}),
     ...(hasTranslation ? { translation: boundedText(record.translation, 512) } : {}),
     ...(hasRomanization ? { romanization: boundedText(record.romanization, 512) } : {}),
   };

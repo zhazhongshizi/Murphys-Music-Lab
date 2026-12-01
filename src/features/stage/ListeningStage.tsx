@@ -45,7 +45,15 @@ const seekLyricLine = (atMs: number) => {
   playerActions.seek(atMs);
 };
 
-function StageScrollingLyrics({ track }: { track: NonNullable<ReturnType<typeof getCurrentTrack>> }) {
+function StageScrollingLyrics({
+  track,
+  wordMotionEnabled = false,
+  playbackActive = false,
+}: {
+  track: NonNullable<ReturnType<typeof getCurrentTrack>>;
+  wordMotionEnabled?: boolean;
+  playbackActive?: boolean;
+}) {
   const activeIndex = usePlayerSelector((snapshot) => activeLyricIndexAt(snapshot.positionMs, track.lyrics));
   const pastCount = usePlayerSelector((snapshot) => pastLyricCountAt(snapshot.positionMs, track.lyrics));
   const lyricsStatus = usePlayerSelector(selectLyricsStatus);
@@ -61,6 +69,8 @@ function StageScrollingLyrics({ track }: { track: NonNullable<ReturnType<typeof 
       lyricsStatus={lyricsStatus}
       emptyMessage={emptyMessage}
       onSeek={seekLyricLine}
+      wordMotionEnabled={wordMotionEnabled}
+      playbackActive={playbackActive}
     />
   );
 }
@@ -80,6 +90,9 @@ export function ListeningStage({
   glowPaletteKey = "",
   glowIntensity,
   glowColors,
+  wordMotionEnabled = false,
+  windowActive = true,
+  onEnterImmersiveLyrics,
 }: {
   readonly settings?: ReactNode;
   readonly liveSpectrumEnabled?: boolean;
@@ -88,6 +101,9 @@ export function ListeningStage({
   readonly glowPaletteKey?: string;
   readonly glowIntensity?: GlowIntensityLevel;
   readonly glowColors?: ListeningStageGlowColors;
+  readonly wordMotionEnabled?: boolean;
+  readonly windowActive?: boolean;
+  readonly onEnterImmersiveLyrics?: () => void;
 }) {
   const track = usePlayerSelector(getCurrentTrack);
   const nativeMode = usePlayerSelector(selectNativeMode);
@@ -149,7 +165,17 @@ export function ListeningStage({
         <StageNeedleScale track={track} />
       </div>
 
-      <StageLyricsPanel settings={settings} hasLyrics={track.lyrics.some((line) => line.original.trim().length > 0)}><StageScrollingLyrics track={track} /></StageLyricsPanel>
+      <StageLyricsPanel
+        settings={settings}
+        hasLyrics={track.lyrics.some((line) => line.original.trim().length > 0)}
+        onExpandLyrics={onEnterImmersiveLyrics}
+      >
+        <StageScrollingLyrics
+          track={track}
+          wordMotionEnabled={wordMotionEnabled}
+          playbackActive={windowActive && isPlaying}
+        />
+      </StageLyricsPanel>
     </main>
   );
 }

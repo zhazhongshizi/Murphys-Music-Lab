@@ -20,6 +20,52 @@ type CacheRequest =
 
 const MIN_GAME_MODE_LIMIT = 16;
 const MAX_GAME_MODE_LIMIT = 16384;
+export const GAME_MODE_CACHE_STORAGE_KEY = "qqmusic_game_mode_cached";
+
+function readInitialCachedGameMode(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(GAME_MODE_CACHE_STORAGE_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
+
+let latestGameModeEnabled = readInitialCachedGameMode();
+const gameModeListeners = new Set<(enabled: boolean) => void>();
+
+export function publishGameModeEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (enabled) localStorage.setItem(GAME_MODE_CACHE_STORAGE_KEY, "on");
+      else localStorage.removeItem(GAME_MODE_CACHE_STORAGE_KEY);
+    }
+  } catch {
+    // Storage errors must not block playback or settings.
+  }
+  if (latestGameModeEnabled === enabled) return;
+  latestGameModeEnabled = enabled;
+  gameModeListeners.forEach((listener) => listener(enabled));
+}
+
+export function getGameModeEnabledSnapshot(): boolean {
+  return latestGameModeEnabled;
+}
+
+export function subscribeGameModeEnabled(listener: (enabled: boolean) => void): () => void {
+  gameModeListeners.add(listener);
+  return () => {
+    gameModeListeners.delete(listener);
+  };
+}
+
+export async function hydrateGameModeStatus(): Promise<void> {
+  if (!hasPlaybackTransport() || isRemotePlayback()) return;
+  try {
+    await readStatus({ action: "status" });
+  } catch {
+    // Keep cached local preference when backend status is unavailable.
+  }
+}
 
 function validGameModeLimit(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value)
@@ -35,6 +81,7 @@ async function readStatus(request: CacheRequest): Promise<CacheStatus> {
     throw new Error("media_cache_invalid_response");
   }
   const { enabled, preloadEnabled, available, usedBytes, limitMib, gameModeEnabled, gameModeLimitKbPerSec } = value;
+  publishGameModeEnabled(gameModeEnabled);
   return { enabled, preloadEnabled, available, usedBytes, limitMib, gameModeEnabled, gameModeLimitKbPerSec };
 }
 

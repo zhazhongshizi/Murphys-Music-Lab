@@ -97,6 +97,18 @@ test('all read projections satisfy frozen v2 schema and actual quality',async()=
   const deleted=await p.handle('song.detail',{songId:'99'});
   assert.equal(deleted.availability,'deleted');
 });
+test('lyrics.get exposes wordTimed yrc when available and falls back to ytlrc/yromalrc',async()=>{
+  const {p,t}=await ready(),call=t.call.bind(t);
+  t.call=async(name,q)=>name==='lyric_new'
+    ?{body:{code:200,lrc:{lyric:'[00:01.00]世界'},yrc:{lyric:'[1000,1200](1000,600,0)世(1600,600,0)界'},ytlrc:{lyric:'[00:01.00]World'},yromalrc:{lyric:'[00:01.00]shi jie'}},cookie:[]}
+    :call(name,q);
+  const result=await p.handle('lyrics.get',{songId:'2'});
+  const check=ajv.compile({$ref:`${schema.$id}#/$defs/${constants.methods['lyrics.get'].result}`});
+  assert.ok(check(result),JSON.stringify(check.errors));
+  assert.equal(result.wordTimed,'[1000,1200](1000,600,0)世(1600,600,0)界');
+  assert.equal(result.translation,'[00:01.00]World');
+  assert.equal(result.romanization,'[00:01.00]shi jie');
+});
 test('filtered container pagination and likes preserve ID identity/order and >53-bit precision',async()=>{
   const {p}=await ready();const page=await p.handle('library.containers',{kind:'favorite',page:1,pageSize:1});
   assert.deepEqual(page.items.map(p=>p.id),['2']);assert.equal(page.total,1);

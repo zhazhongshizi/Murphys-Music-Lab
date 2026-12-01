@@ -1,0 +1,37 @@
+.hero-cover-flight {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 65;
+  pointer-events: none;
+  transform-origin: 0 0;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 24%);
+  box-shadow:
+    0 26px 60px -16px rgb(0 0 0 / 46%),
+    0 4px 12px rgb(0 0 0 / 16%);
+  will-change: transform, border-radius;
+  contain: layout paint style;
+}
+
+.hero-cover-flight > .album-artwork,
+.hero-cover-flight > .album-artwork__image {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  display: block;
+  object-fit: cover;
+}
+
+.hero-cover-flight > .album-artwork::after {
+  display: none;
+}
+
+/* Hide static source & destination covers while the shared hero cover is in flight so there is never a double cover. */
+.app-shell[data-cover-flight="active"] .stage__cover-column > .album-artwork,
+.app-shell[data-cover-flight="active"] .player-bar__track .album-artwork,
+.app-shell[data-cover-flight="active"] .immersive-lyrics__cover-btn .album-artwork {
+  visibility: hidden !important;
+}

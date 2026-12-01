@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { getCoverImage } from "../../backend/coverAdapter";
 
 export type CoverTone = "dark" | "light";
+export type ImmersiveLyricTheme = "light" | "dark" | "auto";
 
 export interface SurfaceTokens {
   readonly surfaceBase: string;
@@ -532,6 +533,94 @@ export function getCoverPaletteStyle(palette: CoverPalette, intensityValue: numb
     "--cover-accent-light": palette.surface.accentLight,
     "--cover-glow-intensity": intensityValue.toString(),
   } as CSSProperties;
+}
+
+/**
+ * Derives high-contrast, cover-harmonized CSS tokens for the Immersive Lyric Flow view.
+ * Light tone reproduces the airy frosted-porcelain + saturated deep cover ink look;
+ * dark tone produces an atmospheric midnight + luminous pastel cover ink look.
+ */
+export function deriveImmersiveLyricTokens(
+  palette: CoverPalette,
+  theme: ImmersiveLyricTheme = "light",
+): { readonly resolvedTone: CoverTone; readonly style: CSSProperties } {
+  const resolvedTone: CoverTone = theme === "auto" ? palette.tone : theme;
+  const primaryRgb = parseColor(palette.primary) ?? [30, 96, 168];
+  const vibrantRgb = parseColor(palette.vibrant) ?? primaryRgb;
+  const [ph, ps] = rgbToHsl(...primaryRgb);
+  const [vh, vs] = rgbToHsl(...vibrantRgb);
+  // Follow the dominant cover hue whenever primary already has clear color identity (e.g. blue sky + small red branch);
+  // fall back to vibrant when primary is near-achromatic (e.g. black background + vivid cyan logo).
+  const hue = ps >= 0.22 ? ph : vs > ps ? vh : ph;
+  const chroma = Math.max(ps, vs);
+
+  if (resolvedTone === "light") {
+    const inkSat = clamp(chroma < 0.10 ? 0.68 : Math.max(0.74, chroma * 1.24), 0.66, 0.90);
+    const crestHue = (hue - 4 + 360) % 360;
+    const inkRgb = hslToRgb(hue, inkSat, 0.41);
+    const midRgb = hslToRgb((hue - 2 + 360) % 360, clamp(inkSat * 1.02, 0.70, 0.92), 0.49);
+    const crestRgb = hslToRgb(crestHue, clamp(inkSat * 1.06, 0.76, 0.95), 0.57);
+    const mistRgb = hslToRgb(crestHue, clamp(inkSat * 0.86, 0.56, 0.82), 0.74);
+    const unsungRgb = hslToRgb(hue, clamp(inkSat * 0.74, 0.48, 0.68), 0.81);
+    const pastRgb = hslToRgb(hue, clamp(inkSat * 0.68, 0.42, 0.64), 0.80);
+    const subInkRgb = hslToRgb(hue, clamp(inkSat * 0.96, 0.62, 0.88), 0.40);
+    const subMutedRgb = hslToRgb(hue, clamp(inkSat * 0.66, 0.42, 0.64), 0.76);
+    const bgRgb = hslToRgb(hue, clamp(chroma * 0.55 + 0.20, 0.28, 0.72), 0.965);
+    return {
+      resolvedTone: "light",
+      style: {
+        "--lyric-flow-bg": formatRgb(bgRgb),
+        "--lyric-flow-ink": formatRgb(inkRgb),
+        "--lyric-flow-mid": formatRgb(midRgb),
+        "--lyric-flow-crest": formatRgb(crestRgb),
+        "--lyric-flow-mist": formatRgb(mistRgb),
+        "--lyric-flow-ink-shadow": `rgb(${inkRgb[0]} ${inkRgb[1]} ${inkRgb[2]} / 16%)`,
+        "--lyric-flow-sub-active": formatRgb(subInkRgb),
+        "--lyric-flow-unsung": formatRgb(unsungRgb),
+        "--lyric-flow-past": `rgb(${pastRgb[0]} ${pastRgb[1]} ${pastRgb[2]} / 88%)`,
+        "--lyric-flow-sub-muted": `rgb(${subMutedRgb[0]} ${subMutedRgb[1]} ${subMutedRgb[2]} / 90%)`,
+        "--lyric-flow-header-ink": "#15202e",
+        "--lyric-flow-header-muted": "rgb(42 58 78 / 68%)",
+        "--lyric-flow-capsule-bg": "rgb(255 255 255 / 78%)",
+        "--lyric-flow-capsule-border": "rgb(255 255 255 / 92%)",
+        "--lyric-flow-capsule-shadow": "0 18px 48px -12px rgb(18 34 58 / 12%), 0 2px 10px rgb(18 34 58 / 6%)",
+        "--lyric-flow-pill-bg": `rgb(${inkRgb[0]} ${inkRgb[1]} ${inkRgb[2]} / 9%)`,
+        "--lyric-flow-pill-active-bg": `rgb(${inkRgb[0]} ${inkRgb[1]} ${inkRgb[2]} / 16%)`,
+      } as CSSProperties,
+    };
+  }
+
+  const darkInkSat = clamp(chroma < 0.10 ? 0.54 : Math.max(0.64, chroma * 1.20), 0.52, 0.92);
+  const darkCrestHue = (hue - 4 + 360) % 360;
+  const darkInkRgb = hslToRgb(hue, darkInkSat, 0.80);
+  const darkMidRgb = hslToRgb((hue - 2 + 360) % 360, clamp(darkInkSat * 1.04, 0.60, 0.94), 0.86);
+  const darkCrestRgb = hslToRgb(darkCrestHue, clamp(darkInkSat * 1.08, 0.68, 0.96), 0.93);
+  const darkMistRgb = hslToRgb(darkCrestHue, clamp(darkInkSat * 0.72, 0.42, 0.78), 0.62);
+  const darkMutedRgb = hslToRgb(hue, clamp(darkInkSat * 0.56, 0.32, 0.62), 0.68);
+  const darkSubRgb = hslToRgb(hue, clamp(darkInkSat * 0.84, 0.44, 0.82), 0.76);
+  const darkBgRgb = hslToRgb(hue, clamp(chroma * 0.42 + 0.14, 0.18, 0.38), 0.10);
+  return {
+    resolvedTone: "dark",
+    style: {
+      "--lyric-flow-bg": formatRgb(darkBgRgb),
+      "--lyric-flow-ink": formatRgb(darkInkRgb),
+      "--lyric-flow-mid": formatRgb(darkMidRgb),
+      "--lyric-flow-crest": formatRgb(darkCrestRgb),
+      "--lyric-flow-mist": `rgb(${darkMistRgb[0]} ${darkMistRgb[1]} ${darkMistRgb[2]} / 68%)`,
+      "--lyric-flow-ink-shadow": `rgb(${darkCrestRgb[0]} ${darkCrestRgb[1]} ${darkCrestRgb[2]} / 18%)`,
+      "--lyric-flow-sub-active": formatRgb(darkSubRgb),
+      "--lyric-flow-unsung": `rgb(${darkMutedRgb[0]} ${darkMutedRgb[1]} ${darkMutedRgb[2]} / 42%)`,
+      "--lyric-flow-past": `rgb(${darkMutedRgb[0]} ${darkMutedRgb[1]} ${darkMutedRgb[2]} / 32%)`,
+      "--lyric-flow-sub-muted": `rgb(${darkMutedRgb[0]} ${darkMutedRgb[1]} ${darkMutedRgb[2]} / 48%)`,
+      "--lyric-flow-header-ink": "#f4f7fc",
+      "--lyric-flow-header-muted": "rgb(212 222 238 / 68%)",
+      "--lyric-flow-capsule-bg": "rgb(18 24 34 / 74%)",
+      "--lyric-flow-capsule-border": "rgb(255 255 255 / 14%)",
+      "--lyric-flow-capsule-shadow": "0 22px 56px -12px rgb(0 0 0 / 52%)",
+      "--lyric-flow-pill-bg": "rgb(255 255 255 / 8%)",
+      "--lyric-flow-pill-active-bg": `rgb(${darkInkRgb[0]} ${darkInkRgb[1]} ${darkInkRgb[2]} / 22%)`,
+    } as CSSProperties,
+  };
 }
 
 /**

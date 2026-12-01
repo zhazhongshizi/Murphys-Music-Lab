@@ -151,4 +151,40 @@ describe("timed lyrics adapter", () => {
       expect(() => parseLyricTimeline(payload)).toThrow(new LyricsAdapterError("QMG-LYRICS-002"));
     }
   });
+
+  it("accepts optional word-by-word timings and rejects malformed word payloads", () => {
+    const wordTimeline = {
+      generation: 9,
+      trackId: "0039MnYb0qxYhV",
+      lines: [
+        {
+          atMs: 6_642,
+          original: "わたしの鱗は",
+          words: [
+            { text: "わ", atMs: 6_642, durationMs: 220 },
+            { text: "た", atMs: 6_862, durationMs: 169 },
+            { text: " ", atMs: 7_031, durationMs: 0 },
+            { text: "しの鱗は", atMs: 7_031, durationMs: 669 },
+          ],
+          translation: "我的鳞片",
+          romanization: "wa ta shi no uroko wa",
+        },
+      ],
+    };
+    expect(parseLyricTimeline(wordTimeline)).toEqual(wordTimeline);
+
+    for (const badWords of [
+      [],
+      [{ text: "", atMs: 100, durationMs: 100 }],
+      [{ text: "わ", atMs: -1, durationMs: 100 }],
+      [{ text: "わ", atMs: 100, durationMs: -5 }],
+      [{ text: "わ", atMs: 100, durationMs: 100, extra: 1 }],
+    ]) {
+      expect(() => parseLyricTimeline({
+        generation: 9,
+        trackId: "0039MnYb0qxYhV",
+        lines: [{ atMs: 100, original: "わ", words: badWords }],
+      })).toThrow(new LyricsAdapterError("QMG-LYRICS-002"));
+    }
+  });
 });

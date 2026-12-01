@@ -855,6 +855,18 @@
               "type": "null"
             }
           ]
+        },
+        "wordTimed": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 0,
+              "maxLength": 200000
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

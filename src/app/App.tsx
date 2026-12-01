@@ -28,6 +28,11 @@ import { DesktopAccountDialog } from "../features/providers/ProviderAccount";
 import { DesktopProviders } from "../features/providers/DesktopProviders";
 import { NativePlayerBridge } from "../features/player/NativePlayerBridge";
 import { useAccountLikes } from "../features/player/useAccountLikes";
+import {
+  getGameModeEnabledSnapshot,
+  hydrateGameModeStatus,
+  subscribeGameModeEnabled,
+} from "../features/player/MediaCacheSettings";
 import { SpectrumBridge } from "../features/spectrum/SpectrumBridge";
 import {
   getCurrentTrack,
@@ -103,10 +108,28 @@ function persistDynamicLyricsPreference(enabled: boolean): void {
 }
 
 export const GLOW_MOTION_STORAGE_KEY = "qqmusic_glow_motion_enabled";
+export const LYRIC_MOTION_STORAGE_KEY = "qqmusic_lyric_motion_enabled";
+export const STAGE_WORD_SWEEP_STORAGE_KEY = "qqmusic_stage_word_sweep_enabled";
 
 function readGlowMotionEnabled(): boolean {
   try {
     return typeof localStorage === "undefined" || localStorage.getItem(GLOW_MOTION_STORAGE_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function readLyricMotionEnabled(): boolean {
+  try {
+    return typeof localStorage === "undefined" || localStorage.getItem(LYRIC_MOTION_STORAGE_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function readStageWordSweepEnabled(): boolean {
+  try {
+    return typeof localStorage === "undefined" || localStorage.getItem(STAGE_WORD_SWEEP_STORAGE_KEY) !== "off";
   } catch {
     return true;
   }
@@ -119,6 +142,9 @@ export function App() {
     document.getElementById("settings-trigger")?.focus();
   };
   const [glowMotionEnabled, setGlowMotionEnabled] = useState<boolean>(readGlowMotionEnabled);
+  const [lyricMotionEnabled, setLyricMotionEnabled] = useState<boolean>(readLyricMotionEnabled);
+  const [stageWordSweepEnabled, setStageWordSweepEnabled] = useState<boolean>(readStageWordSweepEnabled);
+  const [gameModeActive, setGameModeActive] = useState<boolean>(getGameModeEnabledSnapshot);
   const [view, setView] = useState<AppView>("stage");
   const [librarySection, setLibrarySection] = useState<LibrarySection>("discover");
   const [queueOpen, setQueueOpen] = useState(false);
@@ -254,6 +280,39 @@ export function App() {
       }
       return next;
     });
+  }, []);
+
+  const handleLyricMotionToggle = useCallback(() => {
+    setLyricMotionEnabled((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(LYRIC_MOTION_STORAGE_KEY, next ? "on" : "off");
+        }
+      } catch {
+        // Storage error ignored
+      }
+      return next;
+    });
+  }, []);
+
+  const handleStageWordSweepToggle = useCallback(() => {
+    setStageWordSweepEnabled((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(STAGE_WORD_SWEEP_STORAGE_KEY, next ? "on" : "off");
+        }
+      } catch {
+        // Storage error ignored
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    void hydrateGameModeStatus();
+    return subscribeGameModeEnabled(setGameModeActive);
   }, []);
 
   const requestDynamicLyricsState = useCallback((enabled: boolean) => {
@@ -415,16 +474,22 @@ export function App() {
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setQueueOpen(false);
+        if (queueOpen) {
+          setQueueOpen(false);
+        } else if (view === "lyrics") {
+          setView("stage");
+        }
         return;
       }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       const target = event.target;
       if (
         target instanceof HTMLElement &&
         (
           target.isContentEditable ||
-          Boolean(target.closest("button, input, textarea, select, a[href], [role='button'], [role='menuitem']"))
+          Boolean(target.closest("button, input, textarea, select, a[href], [role='button'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio'], [role='listbox']"))
         )
       ) return;
 
@@ -437,12 +502,15 @@ export function App() {
         playerActions.seekBy(5_000);
       } else if (event.key.toLowerCase() === "q") {
         setQueueOpen((open) => !open);
+      } else if (event.key.toLowerCase() === "l") {
+        setSettingsOpen(false);
+        setView((current) => (current === "lyrics" ? "stage" : "lyrics"));
       }
     }
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [uiMode]);
+  }, [uiMode, queueOpen, view]);
 
   function navigateToLibrary(section: LibrarySection) {
     setLibrarySection(section);
@@ -464,6 +532,7 @@ export function App() {
     uiMode === "normal" &&
     isPlaying &&
     glowMotionEnabled &&
+    !gameModeActive &&
     windowRenderable &&
     windowFocused &&
     (glowIntensity === "standard" || glowIntensity === "enhanced");
@@ -525,9 +594,15 @@ export function App() {
           settingsOpen={settingsOpen}
           fixtureStatus={fixtureStatus}
           setFixtureStatus={setFixtureStatus}
+          palette={palette}
           glowIntensity={glowIntensity}
           glowMotionEnabled={glowMotionEnabled}
           handleGlowMotionToggle={handleGlowMotionToggle}
+          lyricMotionEnabled={lyricMotionEnabled}
+          handleLyricMotionToggle={handleLyricMotionToggle}
+          stageWordSweepEnabled={stageWordSweepEnabled}
+          handleStageWordSweepToggle={handleStageWordSweepToggle}
+          gameModeActive={gameModeActive}
           glowMotionActive={glowMotionActive}
           glowColors={glowColors}
           handleGlowIntensityChange={handleGlowIntensityChange}

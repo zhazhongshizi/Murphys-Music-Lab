@@ -54,7 +54,7 @@ interface GaussianOrb {
 }
 
 export interface CachedGlowProps {
-  readonly kind: "field" | "artwork-core";
+  readonly kind: "field" | "artwork-core" | "immersive-light" | "immersive-dark";
   readonly paletteKey: string;
   readonly animate?: boolean;
   readonly intensity?: GlowIntensityLevel;
@@ -388,12 +388,13 @@ export function CachedGlow({
       core: Math.min(blendCap, intensityValue * coreBase),
     };
 
-    const running = kind === "field" && Boolean(animate) && !reducedMotion && intensityValue > 0;
+    const isFieldLike = kind !== "artwork-core";
+    const running = isFieldLike && Boolean(animate) && !reducedMotion && intensityValue > 0;
     root.dataset.cached = "true";
     root.dataset.animating = running ? "true" : "false";
 
-    const targetWidth = kind === "field" ? FIELD_WIDTH : CORE_SIZE;
-    const targetHeight = kind === "field" ? FIELD_HEIGHT : CORE_SIZE;
+    const targetWidth = isFieldLike ? FIELD_WIDTH : CORE_SIZE;
+    const targetHeight = isFieldLike ? FIELD_HEIGHT : CORE_SIZE;
     if (canvas.width !== targetWidth) canvas.width = targetWidth;
     if (canvas.height !== targetHeight) canvas.height = targetHeight;
 
@@ -428,11 +429,42 @@ export function CachedGlow({
       return;
     }
 
+    const effectiveAlphas: GlowAlphas =
+      kind === "immersive-light"
+        ? {
+            primary: Math.min(0.24, intensityValue * 0.18),
+            vibrant: Math.min(0.22, intensityValue * 0.16),
+            ambient: Math.min(0.14, intensityValue * 0.10),
+            top: Math.min(0.18, intensityValue * 0.13),
+            core: alphas.core,
+          }
+        : kind === "immersive-dark"
+          ? {
+              primary: Math.min(0.36, intensityValue * 0.28),
+              vibrant: Math.min(0.34, intensityValue * 0.25),
+              ambient: Math.min(0.30, intensityValue * 0.22),
+              top: Math.min(0.28, intensityValue * 0.20),
+              core: alphas.core,
+            }
+          : alphas;
+
+    const adjustImmersivePalette = (p: PaletteRgb): PaletteRgb => {
+      if (kind !== "immersive-light") return p;
+      // Blend orbs gently toward luminous white so light-mode wash stays airy and never muddy.
+      const white: Rgb = [255, 255, 255];
+      return {
+        primary: lerpRgb(p.primary, white, 0.38),
+        vibrant: lerpRgb(p.vibrant, white, 0.32),
+        ambient: lerpRgb(p.top, white, 0.52),
+        top: lerpRgb(p.vibrant, white, 0.45),
+      };
+    };
+
     if (!running) {
       displayedColorsRef.current = targetPalette;
       transitionRef.current = null;
       const elapsedSec = (Date.now() - motionStartMsRef.current) / 1000;
-      drawFieldFrame(ctx, image, targetPalette, alphas, elapsedSec);
+      drawFieldFrame(ctx, image, adjustImmersivePalette(targetPalette), effectiveAlphas, elapsedSec);
       return;
     }
 
@@ -465,7 +497,7 @@ export function CachedGlow({
       }
       displayedColorsRef.current = activePalette;
       const elapsedSec = (nowMs - (motionStartMsRef.current ?? nowMs)) / 1000;
-      drawFieldFrame(ctx, activeImage, activePalette, alphas, elapsedSec);
+      drawFieldFrame(ctx, activeImage, adjustImmersivePalette(activePalette), effectiveAlphas, elapsedSec);
     };
 
     const tick = () => {

@@ -146,10 +146,68 @@ const pendingControls: Partial<Record<OperationDomain, number>> = {};
 type ControlVersions = Pick<typeof operationVersions, "seek" | "volume">;
 const controlVersions = (): ControlVersions => ({ seek: operationVersions.seek, volume: operationVersions.volume });
 
-function emit(nextSnapshot: PlayerSnapshot) {
+export interface PlaybackClockAnchor {
+  readonly positionMs: number;
+  readonly syncedAtMs: number;
+  readonly isPlaying: boolean;
+  readonly durationMs: number;
+  readonly generation: number;
+  readonly trackId: string | null;
+}
+
+function nowPerfMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+let clockAnchor: PlaybackClockAnchor = {
+  positionMs: initialSnapshot.positionMs,
+  syncedAtMs: nowPerfMs(),
+  isPlaying: false,
+  durationMs: FIXTURE_TRACKS[0]?.durationMs ?? 0,
+  generation: 0,
+  trackId: FIXTURE_TRACKS[0]?.id ?? null,
+};
+
+export function getPlaybackClockAnchor(): PlaybackClockAnchor {
+  return clockAnchor;
+}
+
+const clockListeners = new Set<() => void>();
+
+export function subscribePlaybackClock(listener: () => void): () => void {
+  clockListeners.add(listener);
+  return () => {
+    clockListeners.delete(listener);
+  };
+}
+
+function emit(nextSnapshot: PlayerSnapshot, sampledAtPerfMs?: number) {
   const keys = Object.keys(nextSnapshot) as (keyof PlayerSnapshot)[];
   if (keys.length === Object.keys(snapshot).length && keys.every((key) => Object.is(snapshot[key], nextSnapshot[key]))) return;
+  const nextTrack = nextSnapshot.queue[nextSnapshot.currentIndex] ?? null;
+  const prevTrack = snapshot.queue[snapshot.currentIndex] ?? null;
+  const nextPlaying = Boolean(nextSnapshot.isPlaying && !nextSnapshot.playbackError);
+  const prevPlaying = Boolean(snapshot.isPlaying && !snapshot.playbackError);
+  if (
+    nextSnapshot.positionMs !== snapshot.positionMs ||
+    nextPlaying !== prevPlaying ||
+    nextSnapshot.generation !== snapshot.generation ||
+    nextTrack?.id !== prevTrack?.id ||
+    nextTrack?.durationMs !== prevTrack?.durationMs
+  ) {
+    clockAnchor = {
+      positionMs: nextSnapshot.positionMs,
+      syncedAtMs: sampledAtPerfMs ?? nowPerfMs(),
+      isPlaying: nextPlaying,
+      durationMs: nextTrack?.durationMs ?? 0,
+      generation: nextSnapshot.generation,
+      trackId: nextTrack?.id ?? null,
+    };
+  }
   snapshot = nextSnapshot;
+  clockListeners.forEach((listener) => listener());
   listeners.forEach((listener) => listener());
 }
 
@@ -163,6 +221,7 @@ function applyNative(
   controls: ControlVersions = controlVersions(),
   skipNotice: PlaybackSkipNotice | null | undefined = undefined,
   actualBitrate?: number,
+  sampledAtPerfMs?: number,
 ) {
   if (nativeSessionIdentity !== playbackSessionIdentity()) {
     nativeSessionIdentity = playbackSessionIdentity();
@@ -274,7 +333,7 @@ function applyNative(
     playbackError,
     skipNotice: notice?.title === snapshot.skipNotice?.title && notice?.exhausted === snapshot.skipNotice?.exhausted
       ? snapshot.skipNotice : notice,
-  });
+  }, sampledAtPerfMs);
 }
 
 async function refreshNative(
@@ -882,9 +941,14 @@ export const playerActions = {
   async hydrateNativeSession(session?: PlaybackSessionSnapshot) {
     const identity = playbackSessionIdentity();
     const controls = controlVersions();
+    const startedAt = nowPerfMs();
     const nextSession = session ?? await nativePlaybackSessionSnapshot(lastNativeQueue);
     if (identity !== playbackSessionIdentity()) return;
-    applyNative(nextSession.queue, nextSession.player, nextSession.actualQuality ?? undefined, nextSession.mode, nextSession.requestedQuality, nextSession.lyricOffsetMs ?? 0, controls, nextSession.skipNotice ?? null, nextSession.actualBitrate);
+    const finishedAt = nowPerfMs();
+    const sampledAt = session
+      ? finishedAt
+      : finishedAt - Math.min(40, Math.max(0, (finishedAt - startedAt) * 0.5));
+    applyNative(nextSession.queue, nextSession.player, nextSession.actualQuality ?? undefined, nextSession.mode, nextSession.requestedQuality, nextSession.lyricOffsetMs ?? 0, controls, nextSession.skipNotice ?? null, nextSession.actualBitrate, sampledAt);
   },
   applyAuthoritativeSession(session: PlaybackSessionSnapshot) {
     applyNative(session.queue, session.player, session.actualQuality ?? undefined, session.mode, session.requestedQuality, session.lyricOffsetMs ?? 0, controlVersions(), session.skipNotice ?? null, session.actualBitrate);
@@ -902,6 +966,7 @@ export const playerActions = {
       atMs: line.atMs,
       ...(line.endMs !== undefined ? { endMs: line.endMs } : {}),
       original: line.original,
+      ...(line.words ? { words: line.words } : {}),
       ...(line.translation ? { translation: line.translation } : {}),
       ...(line.romanization ? { romanized: line.romanization } : {}),
     }));
@@ -962,5 +1027,13 @@ export function resetPlayerFixture() {
     delete pendingControls[domain];
   }
   nativeFailureKey = null;
+  clockAnchor = {
+    positionMs: initialSnapshot.positionMs,
+    syncedAtMs: nowPerfMs(),
+    isPlaying: false,
+    durationMs: FIXTURE_TRACKS[0]?.durationMs ?? 0,
+    generation: 0,
+    trackId: FIXTURE_TRACKS[0]?.id ?? null,
+  };
   emit(initialSnapshot);
 }

@@ -1,9 +1,10 @@
-import type { LyricSource } from "../../contracts/lyrics";
+import type { LyricSource, TimedLyricWord } from "../../contracts/lyrics";
 
 export interface LyricLine {
   atMs: number;
   readonly endMs?: number;
   original: string;
+  readonly words?: readonly TimedLyricWord[];
   translation?: string;
   romanized?: string;
 }
@@ -44,6 +45,22 @@ export const FIXTURE_TRACKS: readonly Track[] = [
       {
         atMs: 102_000,
         original: "把没有寄出的晚风，留在这一面窗",
+        words: [
+          { text: "把", atMs: 102_000, durationMs: 1_800 },
+          { text: "没", atMs: 103_800, durationMs: 1_600 },
+          { text: "有", atMs: 105_400, durationMs: 1_800 },
+          { text: "寄", atMs: 107_200, durationMs: 2_100 },
+          { text: "出", atMs: 109_300, durationMs: 1_900 },
+          { text: "的", atMs: 111_200, durationMs: 1_600 },
+          { text: "晚", atMs: 112_800, durationMs: 2_600 },
+          { text: "风，", atMs: 115_400, durationMs: 3_400 },
+          { text: "留", atMs: 120_000, durationMs: 2_200 },
+          { text: "在", atMs: 122_200, durationMs: 1_800 },
+          { text: "这", atMs: 124_000, durationMs: 2_000 },
+          { text: "一", atMs: 126_000, durationMs: 1_800 },
+          { text: "面", atMs: 127_800, durationMs: 2_400 },
+          { text: "窗", atMs: 130_200, durationMs: 4_800 },
+        ],
         translation: "Leave the unsent evening breeze by this window",
         romanized: "bǎ méi yǒu jì chū de wǎn fēng · liú zài zhè yī miàn chuāng",
       },

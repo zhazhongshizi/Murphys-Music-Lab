@@ -139,17 +139,39 @@ describe("播放队列抽屉", () => {
     rerender(<QueueDrawer {...props} open />);
     expect(read).toHaveBeenCalledTimes(2);
   });
-  it("普通界面队列每页最多三十行并定位当前曲目所在页", async () => {
+  it("普通界面队列每页最多三十行，支持定位当前曲目页、图标翻页与直接输入页码跳转", async () => {
     const user = userEvent.setup();
     await hydrateLargeQueue(65, 64);
     const play = vi.spyOn(playerActions, "playTrack").mockResolvedValue(true);
     const view = render(<QueueDrawer onClose={vi.fn()} open />);
     expect(view.container.querySelectorAll(".queue-list__item")).toHaveLength(5);
-    expect(screen.getByRole("navigation", { name: "队列分页" })).toHaveTextContent("3 / 3");
-    await user.click(screen.getByRole("button", { name: "上一页" }));
+    const nav = screen.getByRole("navigation", { name: "队列分页" });
+    const pageInput = screen.getByRole("textbox", { name: "跳转页码" });
+    expect(pageInput).toHaveValue("3");
+    expect(nav).toHaveTextContent("/ 3 页");
+
+    // Icon previous button steps from page 3 -> page 2
+    const prevBtn = screen.getByRole("button", { name: "上一页" });
+    expect(prevBtn.querySelector("svg.icon")).not.toBeNull();
+    await user.click(prevBtn);
+    expect(pageInput).toHaveValue("2");
     expect(view.container.querySelectorAll(".queue-list__item")).toHaveLength(30);
     await user.click(view.container.querySelector<HTMLButtonElement>('.queue-list__item[data-queue-track-id="fixture-large-31"] .queue-list__track')!);
     expect(play).toHaveBeenCalledWith("fixture-large-31");
+
+    // Direct page input jump to page 1 via Enter
+    await user.clear(pageInput);
+    await user.type(pageInput, "1{Enter}");
+    expect(pageInput).toHaveValue("1");
+    expect(view.container.querySelector('.queue-list__item[data-queue-track-id="fixture-large-1"]')).not.toBeNull();
+    expect(prevBtn).toBeDisabled();
+
+    // Out-of-range page input clamps cleanly to pageCount (3) on blur
+    await user.clear(pageInput);
+    await user.type(pageInput, "99");
+    fireEvent.blur(pageInput);
+    expect(pageInput).toHaveValue("3");
+    expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled();
   });
   it("保持拖拽手柄、封面、歌曲信息和操作按钮处于同一行的四个网格列，且筛选只剩一首或只读时不渲染手柄", async () => {
     const user = userEvent.setup();

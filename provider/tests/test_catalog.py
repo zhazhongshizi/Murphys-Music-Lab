@@ -623,3 +623,36 @@ def test_playlist_detail_accepts_a_positive_created_directory_id() -> None:
     )
     assert source.calls[0][1]["dirId"] == 201
     assert len(cast("dict[str, object]", reply.result["songs"])["items"]) == 1
+
+
+def test_qqmusic_catalog_source_requests_qrc_and_falls_back_to_lrc_when_empty() -> None:
+    from qqmusic_provider.catalog import QQMusicCatalogSource
+
+    calls: list[bool] = []
+
+    class FakeAwaitable:
+        def __init__(self, payload: Mapping[str, object]) -> None:
+            self.payload = payload
+
+        def __await__(self):
+            async def _coro():
+                return self.payload
+
+            return _coro().__await__()
+
+    source = QQMusicCatalogSource.__new__(QQMusicCatalogSource)
+
+    def fake_build(
+        operation: str, params: Mapping[str, object], *, qrc: bool = True
+    ) -> FakeAwaitable:
+        assert operation == "lyrics.get"
+        assert params == {"id": "song-mid-1"}
+        calls.append(qrc)
+        if qrc:
+            return FakeAwaitable({"songID": 101, "lyric": ""})
+        return FakeAwaitable({"songID": 101, "lyric": "[00:01.00]fallback lrc"})
+
+    source._build_request = fake_build  # type: ignore[method-assign]
+    result = anyio.run(source.fetch, "lyrics.get", {"id": "song-mid-1"})
+    assert calls == [True, False]
+    assert result["lyric"] == "[00:01.00]fallback lrc"

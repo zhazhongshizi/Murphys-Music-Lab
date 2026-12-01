@@ -101,7 +101,7 @@ export interface ResultMap {
   "library.setSubscribed": ProviderWriteReceipt;
   "library.addItems": ProviderWriteReceipt;
   "library.removeItems": ProviderWriteReceipt;
-  "lyrics.get": { readonly songId: string; readonly original: string | null; readonly translation: string | null; readonly romanization: string | null };
+  "lyrics.get": { readonly songId: string; readonly original: string | null; readonly translation: string | null; readonly romanization: string | null; readonly wordTimed?: string | null };
   "subtitles.get": {
     readonly track: RawTrackRef;
     readonly source: "none" | "manual" | "ai" | "unknown";

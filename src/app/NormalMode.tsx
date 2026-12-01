@@ -18,12 +18,14 @@ import UpdateSettings from "../features/player/UpdateSettings";
 import MediaCacheSettings from "../features/player/MediaCacheSettings";
 import { QueueDrawer } from "../features/player/QueueDrawer";
 import { ListeningStage } from "../features/stage/ListeningStage";
+import { ImmersiveLyricsView } from "../features/stage/ImmersiveLyricsView";
+import { HeroCoverFlight, type HeroCoverSlot } from "../features/stage/HeroCoverFlight";
 import { CachedGlow } from "../features/stage/CachedGlow";
 import { BackendStatus } from "../features/status/BackendStatus";
 import { PLAYBACK_QUALITY_OPTIONS, type PlaybackQuality } from "../contracts/settings";
 import type { AuthSnapshot } from "../contracts/auth";
-import { usePlayerSelector, type PlayerSnapshot } from "../features/player/playerStore";
-import type { GlowIntensityLevel } from "../features/stage/coverPalette";
+import { getCurrentTrack, usePlayerSelector, type PlayerSnapshot } from "../features/player/playerStore";
+import type { CoverPalette, GlowIntensityLevel } from "../features/stage/coverPalette";
 import { PublicState, type FixtureStatus } from "../features/status/PublicState";
 import type { AppView, LibrarySection } from "./uiModes";
 const LibraryWorkspace = lazy(() => import("../features/library/LibraryWorkspace"));
@@ -132,6 +134,10 @@ interface StageSettingsProps {
   onGlowIntensityChange: (intensity: GlowIntensityLevel) => void;
   glowMotionEnabled: boolean;
   onGlowMotionToggle: () => void;
+  lyricMotionEnabled: boolean;
+  onLyricMotionToggle: () => void;
+  stageWordSweepEnabled: boolean;
+  onStageWordSweepToggle: () => void;
   dynamicLyricsEnabled: boolean;
   onDynamicLyricsToggle: () => void;
   liveSpectrumEnabled: boolean;
@@ -149,6 +155,10 @@ function StageSettings({
   onGlowIntensityChange,
   glowMotionEnabled,
   onGlowMotionToggle,
+  lyricMotionEnabled,
+  onLyricMotionToggle,
+  stageWordSweepEnabled,
+  onStageWordSweepToggle,
   dynamicLyricsEnabled,
   onDynamicLyricsToggle,
   liveSpectrumEnabled,
@@ -258,6 +268,33 @@ function StageSettings({
         <UpdateSettings />
         <MediaCacheSettings />
         <div className="fixture-menu__divider" role="separator" />
+        <span className="section-label" role="presentation">歌词动效</span>
+        <button
+          aria-checked={lyricMotionEnabled}
+          className="stage-menu__switch-item"
+          onClick={onLyricMotionToggle}
+          role="menuitemcheckbox"
+          type="button"
+        >
+          <span>灵动逐字歌词动效</span>
+          <span className="settings-switch__track" aria-hidden="true">
+            <span className="settings-switch__thumb" />
+          </span>
+        </button>
+        <button
+          aria-checked={lyricMotionEnabled && stageWordSweepEnabled}
+          className="stage-menu__switch-item"
+          disabled={!lyricMotionEnabled}
+          onClick={onStageWordSweepToggle}
+          role="menuitemcheckbox"
+          type="button"
+        >
+          <span>标准舞台同步启用逐字扫光</span>
+          <span className="settings-switch__track" aria-hidden="true">
+            <span className="settings-switch__thumb" />
+          </span>
+        </button>
+        <div className="fixture-menu__divider" role="separator" />
         <span className="section-label" role="presentation">封面氛围</span>
         <button
           aria-checked={glowMotionEnabled}
@@ -350,9 +387,15 @@ interface NormalModeProps {
   settingsOpen: boolean;
   fixtureStatus: FixtureStatus;
   setFixtureStatus: Dispatch<SetStateAction<FixtureStatus>>;
+  palette: CoverPalette;
   glowIntensity: GlowIntensityLevel;
   glowMotionEnabled: boolean;
   handleGlowMotionToggle: () => void;
+  lyricMotionEnabled: boolean;
+  handleLyricMotionToggle: () => void;
+  stageWordSweepEnabled: boolean;
+  handleStageWordSweepToggle: () => void;
+  gameModeActive: boolean;
   glowMotionActive: boolean;
   glowColors: GlowColors;
   handleGlowIntensityChange: (level: GlowIntensityLevel) => void;
@@ -386,9 +429,15 @@ export function NormalMode({
   settingsOpen,
   fixtureStatus,
   setFixtureStatus,
+  palette,
   glowIntensity,
   glowMotionEnabled,
   handleGlowMotionToggle,
+  lyricMotionEnabled,
+  handleLyricMotionToggle,
+  stageWordSweepEnabled,
+  handleStageWordSweepToggle,
+  gameModeActive,
   glowMotionActive,
   glowColors,
   handleGlowIntensityChange,
@@ -409,15 +458,89 @@ export function NormalMode({
 }: NormalModeProps) {
   const { source, selectSource } = useDesktopProviders();
   const artistNavigation = useArtistNavigation();
+  const currentTrack = usePlayerSelector(getCurrentTrack);
   const blockingStatus = fixtureStatus === "normal" || fixtureStatus === "partial" ? null : fixtureStatus;
+  const reducedMotion =
+    typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+  // Warm-preload LibraryWorkspace chunk shortly after startup so first click into Library animates immediately.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import("../features/library/LibraryWorkspace").catch(() => undefined);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Spatial cross-plane choreography between Stage and Library (keeps outgoing plane 260ms with aria-hidden/inert).
+  const baseView: "stage" | "library" = view === "library" ? "library" : "stage";
+  const [renderedBaseView, setRenderedBaseView] = useState<"stage" | "library">(baseView);
+  const [exitingBaseView, setExitingBaseView] = useState<"stage" | "library" | null>(null);
+  const [planeMotion, setPlaneMotion] = useState<"none" | "to-library" | "to-stage">("none");
+
+  if (baseView !== renderedBaseView) {
+    const prev = renderedBaseView;
+    setRenderedBaseView(baseView);
+    setPlaneMotion(baseView === "library" ? "to-library" : "to-stage");
+    setExitingBaseView(reducedMotion ? null : prev);
+  }
+
+  useEffect(() => {
+    if (!exitingBaseView) return;
+    if (reducedMotion) {
+      setExitingBaseView(null);
+      return;
+    }
+    const timer = window.setTimeout(() => setExitingBaseView(null), 265);
+    return () => window.clearTimeout(timer);
+  }, [exitingBaseView, reducedMotion]);
+
+  // Layered sheet expand/collapse choreography for Immersive Lyrics over the Stage shell.
+  const immersiveOpen = view === "lyrics" && !artistNavigation.artist && !blockingStatus;
+  const [immersiveRendered, setImmersiveRendered] = useState(immersiveOpen);
+  if (immersiveOpen && !immersiveRendered) {
+    setImmersiveRendered(true);
+  }
+
+  useEffect(() => {
+    if (immersiveOpen || !immersiveRendered) return;
+    if (reducedMotion) {
+      setImmersiveRendered(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setImmersiveRendered(false), 455);
+    return () => window.clearTimeout(timer);
+  }, [immersiveOpen, immersiveRendered, reducedMotion]);
+
+  const immersiveClosing = !immersiveOpen && immersiveRendered && !reducedMotion;
+  const shellBackgroundedByLyrics = immersiveOpen;
+  const activeCoverSlot: HeroCoverSlot = immersiveOpen
+    ? "lyrics"
+    : baseView === "stage" && !artistNavigation.artist
+      ? "stage"
+      : "dock";
+  const showStageLayer = baseView === "stage" || exitingBaseView === "stage";
+  const showLibraryLayer = baseView === "library" || exitingBaseView === "library";
+  const stageExiting = baseView !== "stage" && exitingBaseView === "stage";
+  const libraryExiting = baseView !== "library" && exitingBaseView === "library";
+  const stagePlaneState = stageExiting
+    ? "exit-to-library"
+    : planeMotion === "to-stage"
+      ? "enter-from-library"
+      : "idle";
+  const libraryPlaneState = libraryExiting
+    ? "exit-to-stage"
+    : planeMotion === "to-library"
+      ? "enter-from-stage"
+      : "idle";
+
   return (
-    <ArtistNavigationContext.Provider value={artist => { setQueueOpen(false); setSettingsOpen(false); artistNavigation.openArtist(artist); }}>
+    <ArtistNavigationContext.Provider value={artist => { setQueueOpen(false); setSettingsOpen(false); if (view === "lyrics") setView("stage"); artistNavigation.openArtist(artist); }}>
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <div className="app-shell__ambient" aria-hidden="true">
         <CachedGlow
           kind="field"
           paletteKey={glowPaletteKey}
-          animate={glowMotionActive}
+          animate={glowMotionActive && !immersiveOpen}
           intensity={glowIntensity}
           primaryColor={glowColors.primary}
           vibrantColor={glowColors.vibrant}
@@ -425,85 +548,135 @@ export function NormalMode({
           topColor={glowColors.top}
         />
       </div>
-      <TopBar
-        accountLabel={accountLabel}
-        onAccount={() => {
-          setQueueOpen(false);
-          setAccountOpen(true);
-        }}
-        onBack={() => { artistNavigation.closeArtist(false); setView("stage"); }}
-        onEnterTerminal={handleEnterTerminal}
-        onNavigate={(section) => {
-          artistNavigation.closeArtist(false);
-          setSettingsOpen(false);
-          if (source === "local") selectSource("qqmusic");
-          navigateToLibrary(section);
-        }}
-        view={view}
-        settingsOpen={settingsOpen}
-        onSettingsToggle={() => { artistNavigation.closeArtist(false); setView("stage"); setFixtureStatus("normal"); setSettingsOpen((open) => !open); }}
-      />
-      {fixtureStatus === "partial" ? <PublicState kind="partial" onAction={() => setFixtureStatus("normal")} /> : null}
       <div
-        aria-hidden={blockingStatus ? "true" : undefined}
-        className={blockingStatus ? "app-shell__content app-shell__content--obscured" : "app-shell__content"}
-        inert={blockingStatus ? true : undefined}
+        aria-hidden={shellBackgroundedByLyrics ? "true" : undefined}
+        className="normal-shell-underlay"
+        inert={shellBackgroundedByLyrics || undefined}
       >
-        <ArtistNavigationContent artist={artistNavigation.artist} onBack={artistNavigation.closeArtist}>
-        {view === "stage" ? (
-          <ListeningStage
-            settings={settingsOpen ? <StageSettings
-              onEnterRhine={onEnterRhine}
-              onOpenTerminal={handleEnterTerminal}
-              fixtureStatus={fixtureStatus}
-              glowIntensity={glowIntensity}
-              glowMotionEnabled={glowMotionEnabled}
-              onGlowMotionToggle={handleGlowMotionToggle}
-              onFixtureStatusChange={setFixtureStatus}
-              onGlowIntensityChange={handleGlowIntensityChange}
-              dynamicLyricsEnabled={dynamicLyricsEnabled}
-              onDynamicLyricsToggle={handleDynamicLyricsToggle}
-              liveSpectrumEnabled={liveSpectrumEnabled}
-              onLiveSpectrumToggle={handleLiveSpectrumToggle}
-              onDefaultQualityChange={handleDefaultQualityChange}
-              onClose={closeSettings}
-            /> : undefined}
-            liveSpectrumEnabled={liveSpectrumEnabled}
-            spectrumRenderable={windowRenderable && !artistNavigation.artist}
-            spectrumPaletteKey={spectrumPaletteKey}
-            glowPaletteKey={glowPaletteKey}
-            glowIntensity={glowIntensity}
-            glowColors={glowColors}
+        <TopBar
+          accountLabel={accountLabel}
+          onAccount={() => {
+            setQueueOpen(false);
+            setAccountOpen(true);
+          }}
+          onBack={() => { artistNavigation.closeArtist(false); setView("stage"); }}
+          onEnterTerminal={handleEnterTerminal}
+          onNavigate={(section) => {
+            artistNavigation.closeArtist(false);
+            setSettingsOpen(false);
+            if (source === "local") selectSource("qqmusic");
+            navigateToLibrary(section);
+          }}
+          view={baseView}
+          settingsOpen={settingsOpen}
+          onSettingsToggle={() => { artistNavigation.closeArtist(false); setView("stage"); setFixtureStatus("normal"); setSettingsOpen((open) => !open); }}
+        />
+        {fixtureStatus === "partial" ? <PublicState kind="partial" onAction={() => setFixtureStatus("normal")} /> : null}
+        <div
+          aria-hidden={blockingStatus ? "true" : undefined}
+          className={blockingStatus ? "app-shell__content app-shell__content--obscured" : "app-shell__content"}
+          inert={blockingStatus ? true : undefined}
+        >
+          <ArtistNavigationContent artist={artistNavigation.artist} onBack={artistNavigation.closeArtist}>
+            <div className="normal-view-stack">
+              {showStageLayer ? (
+                <div
+                  aria-hidden={stageExiting ? "true" : undefined}
+                  className="normal-view-layer normal-view-layer--stage"
+                  data-plane-state={stagePlaneState}
+                  inert={stageExiting || undefined}
+                >
+                  <ListeningStage
+                    settings={!stageExiting && settingsOpen ? <StageSettings
+                      onEnterRhine={onEnterRhine}
+                      onOpenTerminal={handleEnterTerminal}
+                      fixtureStatus={fixtureStatus}
+                      glowIntensity={glowIntensity}
+                      glowMotionEnabled={glowMotionEnabled}
+                      onGlowMotionToggle={handleGlowMotionToggle}
+                      lyricMotionEnabled={lyricMotionEnabled}
+                      onLyricMotionToggle={handleLyricMotionToggle}
+                      stageWordSweepEnabled={stageWordSweepEnabled}
+                      onStageWordSweepToggle={handleStageWordSweepToggle}
+                      onFixtureStatusChange={setFixtureStatus}
+                      onGlowIntensityChange={handleGlowIntensityChange}
+                      dynamicLyricsEnabled={dynamicLyricsEnabled}
+                      onDynamicLyricsToggle={handleDynamicLyricsToggle}
+                      liveSpectrumEnabled={liveSpectrumEnabled}
+                      onLiveSpectrumToggle={handleLiveSpectrumToggle}
+                      onDefaultQualityChange={handleDefaultQualityChange}
+                      onClose={closeSettings}
+                    /> : undefined}
+                    liveSpectrumEnabled={liveSpectrumEnabled}
+                    spectrumRenderable={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist}
+                    spectrumPaletteKey={spectrumPaletteKey}
+                    glowPaletteKey={glowPaletteKey}
+                    glowIntensity={glowIntensity}
+                    glowColors={glowColors}
+                    wordMotionEnabled={lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && view === "stage" && !stageExiting}
+                    windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist}
+                    onEnterImmersiveLyrics={() => {
+                      setSettingsOpen(false);
+                      setView("lyrics");
+                    }}
+                  />
+                </div>
+              ) : null}
+              {showLibraryLayer ? (
+                <div
+                  aria-hidden={libraryExiting ? "true" : undefined}
+                  className="normal-view-layer normal-view-layer--library"
+                  data-plane-state={libraryPlaneState}
+                  inert={libraryExiting || undefined}
+                >
+                  <Suspense fallback={<PublicState kind="loading" />}>
+                    <LibraryWorkspace
+                      authRecovering={authRecovering}
+                      authSnapshot={authSnapshot}
+                      initialSection={source === "local" ? "local" : librarySection}
+                      onSectionChange={navigateToLibrary}
+                      onAccount={() => setAccountOpen(true)}
+                      onBack={() => setView("stage")}
+                    />
+                  </Suspense>
+                </div>
+              ) : null}
+            </div>
+          </ArtistNavigationContent>
+        </div>
+        {blockingStatus ? (
+          <PublicState
+            focusOnMount
+            kind={blockingStatus}
+            onAction={blockingStatus === "loading" ? undefined : () => handlePublicStateAction(blockingStatus)}
           />
-        ) : (
-          <Suspense fallback={<PublicState kind="loading" />}>
-            <LibraryWorkspace
-              authRecovering={authRecovering}
-              authSnapshot={authSnapshot}
-              initialSection={source === "local" ? "local" : librarySection}
-              onSectionChange={navigateToLibrary}
-              onAccount={() => setAccountOpen(true)}
-              onBack={() => setView("stage")}
-            />
-          </Suspense>
-        )}
-        </ArtistNavigationContent>
+        ) : null}
+        <PlayerBar
+          accountKey={`${authSnapshot.state}:${authSnapshot.state === "authenticated" ? authSnapshot.account?.musicId ?? "guest" : "guest"}:${authRecovering}`}
+          authenticated={authSnapshot.state === "authenticated" && !authRecovering}
+          onOpenQueue={() => setQueueOpen(true)}
+          onOpenStage={baseView !== "stage" || artistNavigation.artist ? () => { artistNavigation.closeArtist(false); setView("stage"); } : undefined}
+          queueOpen={queueOpen}
+          variant={baseView === "stage" && !artistNavigation.artist ? "stage" : "dock"}
+        />
       </div>
-      {blockingStatus ? (
-        <PublicState
-          focusOnMount
-          kind={blockingStatus}
-          onAction={blockingStatus === "loading" ? undefined : () => handlePublicStateAction(blockingStatus)}
+      {(immersiveOpen || immersiveClosing) ? (
+        <ImmersiveLyricsView
+          palette={palette}
+          glowPaletteKey={glowPaletteKey}
+          glowIntensity={glowIntensity}
+          glowMotionEnabled={glowMotionEnabled}
+          lyricMotionEnabled={lyricMotionEnabled}
+          onLyricMotionToggle={handleLyricMotionToggle}
+          gameModeActive={gameModeActive}
+          windowActive={windowRenderable}
+          closing={immersiveClosing}
+          queueOpen={queueOpen}
+          onOpenQueue={() => setQueueOpen(true)}
+          onExit={() => setView("stage")}
         />
       ) : null}
-      <PlayerBar
-        accountKey={`${authSnapshot.state}:${authSnapshot.state === "authenticated" ? authSnapshot.account?.musicId ?? "guest" : "guest"}:${authRecovering}`}
-        authenticated={authSnapshot.state === "authenticated" && !authRecovering}
-        onOpenQueue={() => setQueueOpen(true)}
-        onOpenStage={view !== "stage" || artistNavigation.artist ? () => { artistNavigation.closeArtist(false); setView("stage"); } : undefined}
-        queueOpen={queueOpen}
-        variant={view === "stage" && !artistNavigation.artist ? "stage" : "dock"}
-      />
+      {!blockingStatus ? <HeroCoverFlight activeSlot={activeCoverSlot} track={currentTrack} /> : null}
       <QueueDrawer onClose={() => setQueueOpen(false)} open={queueOpen} />
     </ArtistNavigationContext.Provider>
   );

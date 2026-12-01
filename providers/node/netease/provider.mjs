@@ -148,8 +148,15 @@ export class NeteaseProvider {
     }
     if(method==='lyrics.get') {
       const b=ok(await this.transport.call('lyric_new',{id:p.songId}));
-      const clean=v=>typeof v==='string'&&v.trim()?str(v,65536):null;
-      return {songId:p.songId,original:clean(b.lrc?.lyric),translation:clean(b.tlyric?.lyric),romanization:clean(b.romalrc?.lyric)};
+      const clean=v=>typeof v==='string'&&v.trim()?str(v,200000):null;
+      const wordTimed=clean(b.yrc?.lyric);
+      return {
+        songId:p.songId,
+        original:clean(b.lrc?.lyric)??wordTimed,
+        translation:clean(b.tlyric?.lyric)??clean(b.ytlrc?.lyric),
+        romanization:clean(b.romalrc?.lyric)??clean(b.yromalrc?.lyric),
+        ...(wordTimed?{wordTimed}:{}),
+      };
     }
     if(method==='playback.resolve') {
       if(p.track.kind!=='song')fail('invalid_params');

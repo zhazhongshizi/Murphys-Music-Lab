@@ -1,5 +1,7 @@
 import { useOutroPreview } from "./useOutroPreview";
 import { SourceBadge } from "../providers/SourceBadge";
+import { Icon } from "../../components/Icon";
+import { Tooltip } from "../../components/Tooltip";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { getCurrentTrack, playerActions, usePlayerSelector, type PlayerSnapshot } from "../player/playerStore";
 
@@ -38,7 +40,17 @@ function StageSongList({ nextId, nextLabel }: { nextId?: string | null; nextLabe
   );
 }
 
-export function StageLyricsPanel({ children, hasLyrics = true, settings }: { children: ReactNode; hasLyrics?: boolean; settings?: ReactNode }) {
+export function StageLyricsPanel({
+  children,
+  hasLyrics = true,
+  settings,
+  onExpandLyrics,
+}: {
+  children: ReactNode;
+  hasLyrics?: boolean;
+  settings?: ReactNode;
+  onExpandLyrics?: () => void;
+}) {
   const showingSettings = Boolean(settings);
   const [manuallyOpen, setOpen] = useState(false);
   const outro = useOutroPreview();
@@ -82,7 +94,21 @@ export function StageLyricsPanel({ children, hasLyrics = true, settings }: { chi
         }
       }}>
       {settings}
-      <div className="stage-lyrics-panel__lyrics" hidden={showingSettings || open}>{children}</div>
+      <div className="stage-lyrics-panel__lyrics" hidden={showingSettings || open}>
+        {children}
+        {onExpandLyrics ? (
+          <Tooltip content="展开沉浸流光歌词 (L)" side="top">
+            <button
+              type="button"
+              className="stage-lyrics-panel__expand"
+              aria-label="进入沉浸流光歌词"
+              onClick={onExpandLyrics}
+            >
+              <Icon name="expand" size={16} />
+            </button>
+          </Tooltip>
+        ) : null}
+      </div>
       <div className="stage-song-list" id={panelId} hidden={showingSettings || !open}>
         {open ? <StageSongList nextId={outro.active ? outro.nextId : null} nextLabel={outro.label} /> : null}
       </div>
