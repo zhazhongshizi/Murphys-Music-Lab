@@ -100,7 +100,10 @@ export function acceptSpectrumFrame(value: unknown): boolean {
   } catch {
     return false;
   }
+  return acceptParsedSpectrumFrame(frame);
+}
 
+function acceptParsedSpectrumFrame(frame: SpectrumFrame): boolean {
   if (currentEpoch !== null) {
     if (frame.epoch < currentEpoch) return false;
     if (frame.epoch === currentEpoch && currentSequence !== null && frame.sequence <= currentSequence) {
@@ -153,7 +156,7 @@ export async function setSpectrumStageActive(active: boolean): Promise<void> {
       // Native unlisten is best effort; the lifecycle token is the final guard
       // against queued events arriving after unmount/inactivation.
       if (token !== lifecycleToken || !snapshot.stageActive) return;
-      acceptSpectrumFrame(frame);
+      acceptParsedSpectrumFrame(frame);
     });
     if (token !== lifecycleToken || !snapshot.stageActive) {
       pendingCleanup();

@@ -1,13 +1,50 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { App } from "../../app/App";
 import { publishGameModeEnabled } from "../player/MediaCacheSettings";
-import { playerActions, resetPlayerFixture } from "../player/playerStore";
+import * as playerStore from "../player/playerStore";
 import { computeWordSweep, MAX_INTERPOLATION_LEAD_MS, readInterpolatedPositionMs } from "./lyricClock";
 import { groupLyricWordsForLayout } from "./lyricTokenizer";
 import { ListeningStage } from "./ListeningStage";
+import { ScrollingLyrics } from "./ScrollingLyrics";
+
+const { playerActions, resetPlayerFixture } = playerStore;
+
+function mockLyricFrames() {
+  const pendingFrames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 0;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    pendingFrames.set(++nextFrameId, callback);
+    return nextFrameId;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => { pendingFrames.delete(id); });
+  return {
+    pendingFrames,
+    paint() {
+      act(() => {
+        for (const [id, callback] of [...pendingFrames]) {
+          if (pendingFrames.delete(id)) callback(performance.now());
+        }
+      });
+    },
+  };
+}
+
+const clockTestTrack = { id: "word-sweep", title: "慢唱快接", artist: "测试", album: "测试", durationMs: 60_000 };
+function publishTestPosition(positionMs: number, state: "playing" | "paused" = "playing") {
+  const track = clockTestTrack;
+  act(() => playerActions.applyAuthoritativeSession({
+    requestedQuality: "flac",
+    mode: "sequence",
+    queue: { generation: 1, selectedIndex: 0, items: [track] },
+    player: {
+      state, generation: 1, currentTrack: track, positionMs,
+      durationMs: track.durationMs, volume: 0.8, muted: false, failure: null,
+    },
+  }));
+}
 
 describe("Immersive cover-flow lyric view & word-timed engine", () => {
   beforeEach(() => {
@@ -20,6 +57,8 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     publishGameModeEnabled(false);
     window.localStorage.clear();
     cleanup();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("groups multi-syllable ASCII words into unbreakable units while keeping CJK characters wrap-natural", () => {
@@ -58,6 +97,227 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     });
     const farFuture = performance.now() + 5_000;
     expect(readInterpolatedPositionMs(farFuture)).toBeLessThanOrEqual(10_000 + MAX_INTERPOLATION_LEAD_MS);
+  });
+
+  it("writes coordinates only for the changing wave and restores them immediately on a backward seek", () => {
+    let now = 0;
+    const { pendingFrames, paint } = mockLyricFrames();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const frame = (position: number) => {
+      now = position;
+      paint();
+    };
+    const text = "慢唱直至晚风来";
+    const lyrics = [{
+      atMs: 0,
+      original: text,
+      words: Array.from(text, (word, index) => ({
+        text: word, atMs: index === 0 ? 0 : 1_000 + (index - 1) * 250,
+        durationMs: index === 0 ? 1_000 : 250,
+      })),
+    }];
+    publishTestPosition(0);
+    const view = render(<ScrollingLyrics lyrics={lyrics} activeIndex={0} wordMotionEnabled playbackActive />);
+    // A single CJK character uses the 32 px fallback width in jsdom.
+    const tokens = Array.from(view.container.querySelectorAll<HTMLSpanElement>(".lyrics-word"));
+    expect(tokens).toHaveLength(7);
+    const [first, second, third, fourth, , , last] = tokens;
+    const writes = tokens.map((token) => vi.spyOn(token.style, "setProperty"));
+    const writtenProperties = (index: number) => writes[index]!.mock.calls.map(([property]) => property);
+
+    frame(70);
+    expect(first!.style.getPropertyValue("--word-lift")).toBe("0.83");
+    frame(500);
+    expect(first).toHaveAttribute("data-word-state", "singing");
+    expect(second).toHaveAttribute("data-word-state", "singing");
+    expect(first!.style.getPropertyValue("--wipe-x")).toBe("16px");
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("-16px");
+    expect(first!.style.getPropertyValue("--word-p")).toBe("50%");
+
+    frame(1_725);
+    expect(first).toHaveAttribute("data-word-state", "sung");
+    expect(last).toHaveAttribute("data-word-state", "unsung");
+    expect(third).toHaveAttribute("data-word-state", "singing");
+    expect(fourth).toHaveAttribute("data-word-state", "singing");
+    writes.forEach((write) => write.mockClear());
+    frame(1_740);
+    expect(writtenProperties(0)).toEqual([]);
+    expect(writtenProperties(6)).toEqual([]);
+    expect(writtenProperties(2)).toEqual(["--wipe-x"]);
+    expect(writtenProperties(3).sort()).toEqual(["--wipe-x", "--word-p"]);
+
+    // Seek through the clock subscription, without running another animation frame.
+    publishTestPosition(625);
+    view.container.querySelectorAll(".lyrics-word").forEach((token, index) => {
+      expect(token).toBe(tokens[index]);
+    });
+    expect(first).toHaveAttribute("data-word-state", "singing");
+    expect(first!.style.getPropertyValue("--wipe-x")).toBe("20px");
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("-12px");
+    expect(fourth).toHaveAttribute("data-word-state", "unsung");
+    expect(fourth!.style.getPropertyValue("--word-lift")).toBe("0");
+
+    view.rerender(<ScrollingLyrics lyrics={lyrics} activeIndex={0} wordMotionEnabled playbackActive={false} />);
+    expect(pendingFrames.size).toBe(0);
+    view.rerender(<ScrollingLyrics lyrics={lyrics} activeIndex={0} wordMotionEnabled playbackActive />);
+    expect(pendingFrames.size).toBe(1);
+    view.unmount();
+    expect(pendingFrames.size).toBe(0);
+  });
+
+  it("stops the stage sweep behind the queue and settings and opens on the current interpolated line", () => {
+    let now = 0;
+    const { pendingFrames } = mockLyricFrames();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    publishTestPosition(200);
+    act(() => playerActions.applyTimedLyrics(clockTestTrack.id, 1, [
+      { atMs: 0, original: "前", words: [{ text: "前", atMs: 0, durationMs: 1_000 }] },
+      { atMs: 1_600, original: "中", words: [{ text: "中", atMs: 1_600, durationMs: 1_200 }] },
+      { atMs: 3_200, original: "后", words: [{ text: "后", atMs: 3_200, durationMs: 1_000 }] },
+    ]));
+    const view = render(<ListeningStage wordMotionEnabled />);
+    const sweep = () => view.container.querySelector<HTMLElement>(".lyrics-word");
+    expect(sweep()).toHaveTextContent("前");
+    expect(pendingFrames.size).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "展开歌曲列表" }));
+    expect(pendingFrames.size).toBe(0);
+    now = 1_800;
+    expect(sweep()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "返回歌词" }));
+    expect(sweep()).toHaveTextContent("中");
+    expect(sweep()?.style.getPropertyValue("--word-p")).toBe("33.3%");
+    expect(pendingFrames.size).toBe(1);
+
+    view.rerender(<ListeningStage wordMotionEnabled settings={<p>测试设置</p>} />);
+    expect(pendingFrames.size).toBe(0);
+    publishTestPosition(2_100);
+    now = 3_100;
+    expect(sweep()).toBeNull();
+    view.rerender(<ListeningStage wordMotionEnabled />);
+    expect(sweep()).toHaveTextContent("后");
+    expect(sweep()?.style.getPropertyValue("--word-p")).toBe("20%");
+    expect(pendingFrames.size).toBe(1);
+  });
+
+  it.each([
+    { title: "line-only lyrics", wordMotionEnabled: true, hasWordTimings: false },
+    { title: "word-timed lyrics in Game Mode", wordMotionEnabled: false, hasWordTimings: true },
+  ])("suspends hidden line scheduling for $title and immediately centers the current line", ({ wordMotionEnabled, hasWordTimings }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const unsubscribe = vi.fn();
+    const subscribe = playerStore.subscribePlaybackClock;
+    const clock = vi.spyOn(playerStore, "subscribePlaybackClock").mockImplementation((listener) => {
+      const cleanup = subscribe(listener);
+      return () => { cleanup(); unsubscribe(); };
+    });
+    const schedule = vi.spyOn(window, "setTimeout");
+    const cancel = vi.spyOn(window, "clearTimeout");
+    const scroll = vi.fn();
+    const originalScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", { value: scroll, configurable: true });
+    onTestFinished(() => {
+      if (originalScroll) Object.defineProperty(Element.prototype, "scrollIntoView", originalScroll);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    });
+
+    publishTestPosition(200);
+    act(() => playerActions.applyTimedLyrics(clockTestTrack.id, 1, [
+      { atMs: 0, original: "第一行" },
+      { atMs: 1_600, original: "第二行" },
+      { atMs: 3_200, original: "第三行" },
+    ].map((line) => hasWordTimings
+      ? { ...line, words: [{ text: line.original, atMs: line.atMs, durationMs: 1_000 }] }
+      : line)));
+    const view = render(<ListeningStage wordMotionEnabled={wordMotionEnabled} />);
+    const currentLine = () => view.container.querySelector('.lyrics-scroll__line[aria-current="true"]');
+    expect(currentLine()).toHaveTextContent("第一行");
+    expect(clock).toHaveBeenCalledTimes(1);
+    const lineTimer = schedule.mock.calls.findIndex(([, delay]) => delay === 1_292);
+    expect(lineTimer).toBeGreaterThanOrEqual(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "展开歌曲列表" }));
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith(schedule.mock.results[lineTimer]!.value);
+    act(() => vi.advanceTimersByTime(1_800));
+    expect(currentLine()).toBeNull();
+    scroll.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "返回歌词" }));
+    expect(currentLine()).toHaveTextContent("第二行");
+    expect(scroll).toHaveBeenCalledWith({ behavior: "instant", block: "center" });
+    expect(clock).toHaveBeenCalledTimes(2);
+
+    view.rerender(<ListeningStage wordMotionEnabled={wordMotionEnabled} settings={<p>测试设置</p>} />);
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
+    publishTestPosition(2_100);
+    act(() => vi.advanceTimersByTime(1_300));
+    expect(currentLine()).toBeNull();
+    scroll.mockClear();
+    view.rerender(<ListeningStage wordMotionEnabled={wordMotionEnabled} />);
+    expect(currentLine()).toHaveTextContent("第三行");
+    expect(scroll).toHaveBeenCalledWith({ behavior: "instant", block: "center" });
+    expect(clock).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps afterglow frames, sleeps through a long rest, and wakes on the next word or a seek", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { pendingFrames, paint } = mockLyricFrames();
+    const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    const lyrics = [{
+      atMs: 0, original: "前后", words: [
+        { text: "前", atMs: 0, durationMs: 400 },
+        { text: "后", atMs: 5_000, durationMs: 500 },
+      ],
+    }];
+    publishTestPosition(0);
+    const view = render(<ScrollingLyrics lyrics={lyrics} activeIndex={0} playbackActive />);
+    const [first, second] = view.container.querySelectorAll<HTMLElement>(".lyrics-word");
+
+    advance(500);
+    paint();
+    expect(first).toHaveAttribute("data-word-state", "singing");
+    expect(pendingFrames.size).toBe(1);
+    advance(160);
+    paint();
+    expect(first).toHaveAttribute("data-word-state", "sung");
+    expect(pendingFrames.size).toBe(0);
+
+    // Sample four seconds at 60 Hz, with one authoritative poll inside the rest.
+    for (let frame = 1; frame <= 240; frame += 1) {
+      const elapsed = Math.floor(frame * 1_000 / 60);
+      const previous = Math.floor((frame - 1) * 1_000 / 60);
+      advance(elapsed - previous);
+      if (frame === 90) publishTestPosition(660 + elapsed);
+      expect(pendingFrames.size).toBe(0);
+      paint();
+    }
+    advance(339);
+    expect(second).toHaveAttribute("data-word-state", "unsung");
+    expect(pendingFrames.size).toBe(0);
+    advance(1);
+    expect(second).toHaveAttribute("data-word-state", "singing");
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("0px");
+    expect(pendingFrames.size).toBe(1);
+
+    publishTestPosition(2_000);
+    expect(pendingFrames.size).toBe(0);
+    publishTestPosition(5_250);
+    expect(second!.style.getPropertyValue("--word-p")).toBe("50%");
+    expect(pendingFrames.size).toBe(1);
+    publishTestPosition(2_000);
+    publishTestPosition(200);
+    expect(first!.style.getPropertyValue("--word-p")).toBe("50%");
+    expect(second).toHaveAttribute("data-word-state", "unsung");
+    expect(pendingFrames.size).toBe(1);
+
+    publishTestPosition(2_200, "paused");
+    advance(3_000);
+    expect(pendingFrames.size).toBe(0);
+    expect(second).toHaveAttribute("data-word-state", "unsung");
+    publishTestPosition(2_200);
+    advance(2_800);
+    expect(second).toHaveAttribute("data-word-state", "singing");
+    expect(pendingFrames.size).toBe(1);
   });
 
   it("opens immersive lyric view via button or shortcut L, toggles 译/音/色调, and exits with Escape", async () => {
@@ -224,6 +484,19 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(document.querySelector(".app-shell")).toHaveAttribute("data-window-renderable", "true");
     expect(immersive).toHaveAttribute("data-motion", "on");
     expect(immersive.querySelectorAll(".lyrics-word").length).toBeGreaterThan(0);
+
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    act(() => {
+      visibility.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(document.querySelector(".app-shell")).toHaveAttribute("data-window-renderable", "false");
+    act(() => {
+      visibility.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(document.querySelector(".app-shell")).toHaveAttribute("data-window-renderable", "true");
+    visibility.mockRestore();
 
     // Turning Game Mode ON switches Monitor 2 to 0-FPS static mode while keeping punctual line sync
     act(() => publishGameModeEnabled(true));

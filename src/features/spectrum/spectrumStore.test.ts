@@ -8,7 +8,9 @@ vi.mock("../../backend/spectrumAdapter", () => ({
 }));
 
 import {
+  parseSpectrumFrame,
   SPECTRUM_BAND_COUNT,
+  type SpectrumFrame,
 } from "../../contracts/spectrum";
 import {
   acceptSpectrumFrame,
@@ -93,8 +95,8 @@ describe("spectrumStore", () => {
 
   it("starts and stops the listener/command lifecycle idempotently", async () => {
     const cleanup = vi.fn();
-    let receive: ((value: unknown) => void) | undefined;
-    listenMock.mockImplementation(async (handler: (value: unknown) => void) => {
+    let receive: ((value: SpectrumFrame) => void) | undefined;
+    listenMock.mockImplementation(async (handler: (value: SpectrumFrame) => void) => {
       receive = handler;
       return cleanup;
     });
@@ -102,15 +104,19 @@ describe("spectrumStore", () => {
     expect(listenMock).toHaveBeenCalledTimes(1);
     expect(stageActiveMock).toHaveBeenCalledWith(true);
     expect(getSpectrumSnapshot()).toEqual({ status: "starting", stageActive: true, subscribed: true });
-    receive!(frame(1, 1));
-    expect(getLatestSpectrumFrame()).not.toBeNull();
+    const parsed = parseSpectrumFrame(frame(1, 1));
+    receive!(parsed);
+    expect(getLatestSpectrumFrame()).toBe(parsed);
+    receive!(parseSpectrumFrame(frame(1, 1)));
+    receive!(parseSpectrumFrame(frame(0, 99)));
+    expect(getLatestSpectrumFrame()).toBe(parsed);
 
     await setSpectrumStageActive(false);
     await setSpectrumStageActive(false);
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(stageActiveMock).toHaveBeenNthCalledWith(2, false);
     expect(getSpectrumSnapshot()).toEqual({ status: "idle", stageActive: false, subscribed: false });
-    receive!(frame(1, 2));
+    receive!(parseSpectrumFrame(frame(1, 2)));
     expect(getLatestSpectrumFrame()).toBeNull();
   });
 });

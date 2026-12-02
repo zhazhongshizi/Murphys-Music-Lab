@@ -34,6 +34,7 @@ export interface ScrollingLyricsProps {
   readonly emptyMessage?: string;
   readonly onSeek?: (atMs: number) => void;
   readonly variant?: "stage" | "immersive";
+  readonly centerOnMount?: boolean;
   readonly wordMotionEnabled?: boolean;
   readonly playbackActive?: boolean;
   readonly showTranslation?: boolean;
@@ -210,13 +211,11 @@ interface StreamWordMetric {
   readonly isWhitespace: boolean;
 }
 
-function computeGlobalWaveCursorPx(
+function computeGlobalWaveCursor(
   words: readonly TimedLyricWord[],
   metrics: readonly StreamWordMetric[],
   nowPositionMs: number,
-): number {
-  if (words.length === 0 || metrics.length === 0) return -WAVE_LEAD_PX - 16;
-
+): { cursorPx: number; moving: boolean } {
   let firstIdx = -1;
   for (let i = 0; i < words.length; i += 1) {
     if (!metrics[i]?.isWhitespace) {
@@ -224,9 +223,9 @@ function computeGlobalWaveCursorPx(
       break;
     }
   }
-  if (firstIdx < 0) return -WAVE_LEAD_PX - 16;
+  if (firstIdx < 0) return { cursorPx: -WAVE_LEAD_PX - 16, moving: false };
   if (nowPositionMs < words[firstIdx]!.atMs) {
-    return metrics[firstIdx]!.startPx - WAVE_LEAD_PX - 16;
+    return { cursorPx: metrics[firstIdx]!.startPx - WAVE_LEAD_PX - 16, moving: false };
   }
 
   let lastSungIdx = -1;
@@ -238,13 +237,13 @@ function computeGlobalWaveCursorPx(
     const dur = Math.max(0, w.durationMs);
     if (dur > 0 && nowPositionMs < w.atMs + dur) {
       const ratio = (nowPositionMs - w.atMs) / dur;
-      return m.startPx + ratio * m.widthPx;
+      return { cursorPx: m.startPx + ratio * m.widthPx, moving: true };
     }
     lastSungIdx = i;
   }
 
   if (lastSungIdx < 0) {
-    return metrics[firstIdx]!.startPx - WAVE_LEAD_PX - 16;
+    return { cursorPx: metrics[firstIdx]!.startPx - WAVE_LEAD_PX - 16, moving: false };
   }
 
   const lastM = metrics[lastSungIdx]!;
@@ -264,13 +263,13 @@ function computeGlobalWaveCursorPx(
     const nextM = metrics[nextIdx]!;
     const hasBarrier = nextM.startPx - endPx >= WAVE_BARRIER_PX * 0.5;
     if (!hasBarrier) {
-      return endPx;
+      return { cursorPx: endPx, moving: false };
     }
   }
 
   const restElapsed = Math.max(0, nowPositionMs - endMs);
   const decay = Math.min(1, restElapsed / AFTERGLOW_DECAY_MS);
-  return endPx + decay * (WAVE_TAIL_PX + 4);
+  return { cursorPx: endPx + decay * (WAVE_TAIL_PX + 4), moving: decay < 1 };
 }
 
 function ActiveWordSpans({
@@ -329,7 +328,9 @@ function ActiveWordSpans({
         measureStreamMetrics();
       }
       const metrics = metricsRef.current;
-      const cursorPx = computeGlobalWaveCursorPx(words, metrics, nowPositionMs);
+      const wave = computeGlobalWaveCursor(words, metrics, nowPositionMs);
+      let moving = wave.moving;
+      let nextWordMs = Number.POSITIVE_INFINITY;
 
       for (let i = 0; i < words.length; i += 1) {
         const span = spanRefs.current[i];
@@ -337,9 +338,13 @@ function ActiveWordSpans({
         const metric = metrics[i];
         if (!span || !word || !metric || metric.isWhitespace) continue;
         const { progress, lift } = computeWordSweep(word, nowPositionMs);
+        if (!moving) {
+          if (word.atMs > nowPositionMs) nextWordMs = Math.min(nextWordMs, word.atMs);
+          else if (progress < 1) moving = true;
+        }
         const roundedP = Math.round(progress * 1000) / 10;
         const roundedLift = Math.round(lift * 100) / 100;
-        const localWipeX = Math.round((cursorPx - metric.startPx) * 10) / 10;
+        const localWipeX = Math.round((wave.cursorPx - metric.startPx) * 10) / 10;
         const wordState =
           localWipeX >= metric.widthPx + WAVE_TAIL_PX
             ? "sung"
@@ -347,27 +352,26 @@ function ActiveWordSpans({
               ? "singing"
               : "unsung";
 
-        const prev = prevStateRef.current[i];
-        if (
-          prev &&
-          prev.p === roundedP &&
-          prev.x === localWipeX &&
-          prev.lift === roundedLift &&
-          prev.state === wordState
-        ) {
-          continue;
+        const prev = (prevStateRef.current[i] ??= { p: -1, x: 0, lift: -1, state: "" });
+        if (prev.p !== roundedP) {
+          span.style.setProperty("--word-p", `${roundedP}%`);
+          prev.p = roundedP;
         }
-        prevStateRef.current[i] = {
-          p: roundedP,
-          x: localWipeX,
-          lift: roundedLift,
-          state: wordState,
-        };
-        span.style.setProperty("--word-p", `${roundedP}%`);
-        span.style.setProperty("--wipe-x", `${localWipeX}px`);
-        span.style.setProperty("--word-lift", String(roundedLift));
-        span.dataset.wordState = wordState;
+        // Sync the coordinate before showing the gradient again.
+        if (wordState === "singing" && (prev.state !== "singing" || prev.x !== localWipeX)) {
+          span.style.setProperty("--wipe-x", `${localWipeX}px`);
+          prev.x = localWipeX;
+        }
+        if (prev.lift !== roundedLift) {
+          span.style.setProperty("--word-lift", String(roundedLift));
+          prev.lift = roundedLift;
+        }
+        if (prev.state !== wordState) {
+          span.dataset.wordState = wordState;
+          prev.state = wordState;
+        }
       }
+      return moving ? null : nextWordMs;
     },
     [words, measureStreamMetrics],
   );
@@ -376,7 +380,7 @@ function ActiveWordSpans({
   useLayoutEffect(() => {
     spanRefs.current.length = words.length;
     measureStreamMetrics();
-    prevStateRef.current = words.map(() => ({ p: -1, x: -9999, lift: -1, state: "" }));
+    prevStateRef.current = [];
     clockRef.current?.reset();
     if (isReducedMotionPreferred()) {
       for (let i = 0; i < words.length; i += 1) {
@@ -401,37 +405,48 @@ function ActiveWordSpans({
     if (isReducedMotionPreferred()) {
       return undefined;
     }
-    const samplePos = () =>
-      explicitPositionMs !== undefined
-        ? explicitPositionMs
-        : clockRef.current
-          ? clockRef.current.sample()
-          : readInterpolatedPositionMs();
-
-    applySweepAt(samplePos());
-
-    const unsubscribeClock = subscribePlaybackClock(() => {
-      applySweepAt(
-        explicitPositionMs !== undefined ? explicitPositionMs : readInterpolatedPositionMs(),
-      );
-    });
-
-    if (!playbackActive || explicitPositionMs !== undefined) {
-      return unsubscribeClock;
-    }
-
-    let rafId = 0;
-    let disposed = false;
-    const tick = () => {
-      if (disposed) return;
-      applySweepAt(samplePos());
-      rafId = window.requestAnimationFrame(tick);
+    let rafId: number | null = null;
+    let timerId: number | null = null;
+    const clearScheduledUpdate = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+      rafId = null;
+      timerId = null;
     };
-    rafId = window.requestAnimationFrame(tick);
+
+    const syncAndSchedule = (fromClock = false) => {
+      clearScheduledUpdate();
+      const nowMs = nowPerfMs();
+      const positionMs = explicitPositionMs ?? (fromClock
+        ? readInterpolatedPositionMs(nowMs)
+        : clockRef.current!.sample(nowMs));
+      const nextWordMs = applySweepAt(positionMs);
+      const anchor = getPlaybackClockAnchor();
+      if (!playbackActive || explicitPositionMs !== undefined || !anchor.isPlaying) return;
+
+      const horizonMs = Math.min(
+        anchor.positionMs + MAX_INTERPOLATION_LEAD_MS,
+        anchor.durationMs > 0 ? anchor.durationMs : Number.POSITIVE_INFINITY,
+      );
+      if (nextWordMs === null && positionMs < horizonMs) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          syncAndSchedule();
+        });
+      } else if (nextWordMs !== null && nextWordMs <= horizonMs) {
+        // The clock subscription reschedules boundaries outside the current interpolation window.
+        timerId = window.setTimeout(() => {
+          timerId = null;
+          syncAndSchedule();
+        }, Math.max(1, Math.ceil(nextWordMs - readInterpolatedPositionMs(nowMs))));
+      }
+    };
+
+    syncAndSchedule();
+    const unsubscribeClock = subscribePlaybackClock(() => syncAndSchedule(true));
 
     return () => {
-      disposed = true;
-      window.cancelAnimationFrame(rafId);
+      clearScheduledUpdate();
       unsubscribeClock();
     };
   }, [words, playbackActive, explicitPositionMs, applySweepAt]);
@@ -488,6 +503,7 @@ export function ScrollingLyrics({
   emptyMessage,
   onSeek,
   variant = "stage",
+  centerOnMount = false,
   wordMotionEnabled = true,
   playbackActive = false,
   showTranslation = true,
@@ -504,6 +520,7 @@ export function ScrollingLyrics({
   const programmaticScroll = useRef(false);
   const programmaticScrollTimer = useRef<number | null>(null);
   const lastActiveIndex = useRef(-1);
+  const hasCenteredLine = useRef(false);
 
   // Continuous sub-poll line scheduler: subscribes to clockAnchor updates (every 500ms poll + seeks)
   // and arms exact boundary timers so every lyric line lands on-beat and Word #1 always starts at 0%.
@@ -568,8 +585,9 @@ export function ScrollingLyrics({
   const currentTrackKey = currentAnchor?.isPlaying
     ? `${currentAnchor.trackId ?? ""}:${currentAnchor.generation}`
     : null;
-  const activeLiveState =
-    currentTrackKey !== null && liveState?.trackKey === currentTrackKey ? liveState : null;
+  const activeLiveState = currentTrackKey === null ? null
+    : liveState?.trackKey === currentTrackKey ? liveState
+    : computeLiveLyricSchedule(readInterpolatedPositionMs(), lyrics);
 
   const effectiveActiveIndex = activeLiveState ? activeLiveState.activeIdx : activeIndex;
   const effectivePastCount = activeLiveState ? activeLiveState.pastCnt : pastCount;
@@ -664,7 +682,6 @@ export function ScrollingLyrics({
   useEffect(() => {
     cancelFlipAnimations();
     prevLineVisualTopsRef.current.clear();
-    setLiveState(null);
     setKeyboardActive(false);
     setFocusedIndex(clampIndex(activeIndexRef.current, lyrics.length));
     lineRefs.current.length = lyrics.length;
@@ -710,6 +727,9 @@ export function ScrollingLyrics({
     const prevIndex = lastActiveIndex.current;
     if (effectiveActiveIndex === prevIndex) return;
     lastActiveIndex.current = effectiveActiveIndex;
+    const initialStagePosition = variant === "stage" && !hasCenteredLine.current &&
+      (centerOnMount || (wordMotionEnabled && Boolean(lyrics[effectiveActiveIndex]?.words?.length)));
+    hasCenteredLine.current = true;
 
     const reducedMotion = isReducedMotionPreferred();
     programmaticScroll.current = true;
@@ -800,7 +820,7 @@ export function ScrollingLyrics({
           behavior: reducedMotion ? "instant" : "smooth",
         });
       } else if (typeof active.scrollIntoView === "function") {
-        active.scrollIntoView({ behavior: reducedMotion ? "instant" : "smooth", block: "center" });
+        active.scrollIntoView({ behavior: reducedMotion || initialStagePosition ? "instant" : "smooth", block: "center" });
       }
     }
 
@@ -810,8 +830,9 @@ export function ScrollingLyrics({
     userScrolling,
     keyboardActive,
     variant,
+    centerOnMount,
     wordMotionEnabled,
-    lyrics.length,
+    lyrics,
     captureVisualPositions,
     cancelFlipAnimations,
     releaseProgrammaticScrollSoon,

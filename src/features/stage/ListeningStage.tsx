@@ -69,6 +69,7 @@ function StageScrollingLyrics({
       lyricsStatus={lyricsStatus}
       emptyMessage={emptyMessage}
       onSeek={seekLyricLine}
+      centerOnMount
       wordMotionEnabled={wordMotionEnabled}
       playbackActive={playbackActive}
     />
@@ -168,6 +169,7 @@ export function ListeningStage({
       <StageLyricsPanel
         settings={settings}
         hasLyrics={track.lyrics.some((line) => line.original.trim().length > 0)}
+        suspendLyricsWhenHidden={track.lyrics.length > 0}
         onExpandLyrics={onEnterImmersiveLyrics}
       >
         <StageScrollingLyrics

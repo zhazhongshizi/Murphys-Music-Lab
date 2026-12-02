@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TerminalVinyl } from "./TerminalVinyl";
 import {
+  advanceVinylAngle,
   NEEDLE_FRAMES,
+  renderVinylFrame,
   VINYL_ANGLE_INCREMENT,
   VINYL_HEIGHT,
   VINYL_TICK_MS,
@@ -65,7 +67,23 @@ describe("TerminalVinyl", () => {
     expect(VINYL_HEIGHT).toBe(18);
     expect(firstNodes).toHaveLength(VINYL_WIDTH * VINYL_HEIGHT);
 
-    act(() => vi.advanceTimersByTime(VINYL_TICK_MS));
+    const allPixels = new Set(firstNodes);
+    const transparentPixels = new Set(firstNodes.filter((node) => node.dataset.material === "transparent"));
+    const dataset = vi.spyOn(HTMLElement.prototype, "dataset", "get");
+    let angle = 0;
+    for (let tick = 0; tick < 4; tick += 1) {
+      dataset.mockClear();
+      act(() => vi.advanceTimersByTime(VINYL_TICK_MS));
+      angle = advanceVinylAngle(angle);
+      const visited = new Set(dataset.mock.contexts.filter((node) => allPixels.has(node as HTMLElement)));
+      expect(visited.size).toBe(firstNodes.length - transparentPixels.size);
+      expect([...transparentPixels].some((pixel) => visited.has(pixel))).toBe(false);
+      expect(firstNodes.map((pixel) => ({
+        material: pixel.dataset.material,
+        color: pixel.style.backgroundColor,
+      }))).toEqual(renderVinylFrame(angle));
+    }
+    dataset.mockRestore();
     const nextNodes = Array.from(grid?.querySelectorAll<HTMLElement>(".terminal-vinyl__pixel") ?? []);
     const nextColors = nextNodes.map((pixel) => pixel.style.backgroundColor);
     expect(nextNodes.every((node, index) => node === firstNodes[index])).toBe(true);

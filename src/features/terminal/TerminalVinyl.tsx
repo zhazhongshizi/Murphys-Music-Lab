@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import {
   advanceVinylAngle,
@@ -53,13 +53,13 @@ interface TerminalNeedleProps {
   state: NeedleState;
 }
 
-function applyFrame(grid: HTMLDivElement | null, frame: readonly VinylCell[]) {
-  if (!grid) return;
-  const pixels = grid.children;
-  for (let index = 0; index < pixels.length; index += 1) {
-    const pixel = pixels.item(index);
-    const next = frame[index];
-    if (!(pixel instanceof HTMLElement) || !next) continue;
+const animatedPixelIndices = VINYL_BASE_FRAME.flatMap((cell, index) =>
+  cell.material === "transparent" ? [] : [index],
+);
+
+function applyFrame(pixels: readonly { index: number; pixel: HTMLElement }[], frame: readonly VinylCell[]) {
+  for (const { index, pixel } of pixels) {
+    const next = frame[index]!;
     if (pixel.style.backgroundColor !== next.color) pixel.style.backgroundColor = next.color;
     if (pixel.dataset.material !== next.material) pixel.dataset.material = next.material;
   }
@@ -97,13 +97,19 @@ export const TerminalVinyl = memo(function TerminalVinyl({
   const reducedMotion = useReducedMotion();
   const pageVisible = usePageVisible();
   const angleRef = useRef(0);
-  const gridRef = useRef<HTMLDivElement>(null);
+  const animatedPixels = useRef<{ index: number; pixel: HTMLElement }[]>([]);
+  const bindGrid = useCallback((grid: HTMLDivElement | null) => {
+    animatedPixels.current = grid === null ? [] : animatedPixelIndices.flatMap((index) => {
+      const pixel = grid.children.item(index);
+      return pixel instanceof HTMLElement ? [{ index, pixel }] : [];
+    });
+  }, []);
   const vinylRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (reducedMotion) {
       angleRef.current = 0;
-      applyFrame(gridRef.current, VINYL_BASE_FRAME);
+      applyFrame(animatedPixels.current, VINYL_BASE_FRAME);
       if (vinylRef.current) vinylRef.current.dataset.angle = "0.00";
       return;
     }
@@ -111,7 +117,7 @@ export const TerminalVinyl = memo(function TerminalVinyl({
 
     const timer = window.setInterval(() => {
       angleRef.current = advanceVinylAngle(angleRef.current);
-      applyFrame(gridRef.current, renderVinylFrame(angleRef.current));
+      applyFrame(animatedPixels.current, renderVinylFrame(angleRef.current));
       if (vinylRef.current) vinylRef.current.dataset.angle = angleRef.current.toFixed(2);
     }, VINYL_TICK_MS);
     return () => window.clearInterval(timer);
@@ -135,7 +141,7 @@ export const TerminalVinyl = memo(function TerminalVinyl({
       ref={vinylRef}
       role="img"
     >
-      <div className="terminal-vinyl__grid" ref={gridRef}>
+      <div className="terminal-vinyl__grid" ref={bindGrid}>
         {VINYL_BASE_FRAME.map((pixel, index) => (
           <i
             aria-hidden="true"

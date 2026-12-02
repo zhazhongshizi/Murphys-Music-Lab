@@ -43,11 +43,13 @@ function StageSongList({ nextId, nextLabel }: { nextId?: string | null; nextLabe
 export function StageLyricsPanel({
   children,
   hasLyrics = true,
+  suspendLyricsWhenHidden = false,
   settings,
   onExpandLyrics,
 }: {
   children: ReactNode;
   hasLyrics?: boolean;
+  suspendLyricsWhenHidden?: boolean;
   settings?: ReactNode;
   onExpandLyrics?: () => void;
 }) {
@@ -61,6 +63,7 @@ export function StageLyricsPanel({
   });
   const pinned = !hasLyrics && !lyricsPending && !bilibiliLyricsError;
   const open = manuallyOpen || pinned || outro.active;
+  const lyricsHidden = showingSettings || open;
   const current = usePlayerSelector(getCurrentTrack);
   useEffect(() => { if (outro.active) setOpen(false); }, [outro.active]);
   const rootRef = useRef<HTMLElement>(null);
@@ -94,8 +97,8 @@ export function StageLyricsPanel({
         }
       }}>
       {settings}
-      <div className="stage-lyrics-panel__lyrics" hidden={showingSettings || open}>
-        {children}
+      <div className="stage-lyrics-panel__lyrics" hidden={lyricsHidden}>
+        {lyricsHidden && suspendLyricsWhenHidden ? null : children}
         {onExpandLyrics ? (
           <Tooltip content="展开沉浸流光歌词 (L)" side="top">
             <button
