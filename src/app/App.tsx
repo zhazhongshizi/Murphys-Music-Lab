@@ -161,7 +161,10 @@ export function App() {
       ? typeof document === "undefined" || document.visibilityState === "visible"
       : null
   ));
+  const [nativeRenderabilityUnavailable, setNativeRenderabilityUnavailable] = useState(false);
   const windowRenderable = windowRenderability === true;
+  const staticVisualRenderable =
+    windowRenderable || (windowRenderability === null && nativeRenderabilityUnavailable);
   const [windowFocused, setWindowFocused] = useState(true);
   const miniWindowSnapshotRef = useRef<WindowSnapshot | null>(null);
   const initialUiModeRef = useRef(uiMode);
@@ -191,7 +194,11 @@ export function App() {
   const currentTrack = usePlayerSelector(getCurrentTrack);
   const isPlaying = usePlayerSelector(selectIsPlaying);
   const nativeMode = usePlayerSelector(selectNativeMode);
-  const { palette, style: coverPaletteStyle } = useCoverPalette(currentTrack, glowIntensity);
+  const { palette, style: coverPaletteStyle } = useCoverPalette(
+    currentTrack,
+    glowIntensity,
+    { enabled: staticVisualRenderable },
+  );
   const glowPaletteKey = useMemo(() => JSON.stringify(coverPaletteStyle), [coverPaletteStyle]);
   const coverTone = uiMode === "normal" && view === "stage" && currentTrack
     ? palette.tone
@@ -442,12 +449,27 @@ export function App() {
   useEffect(() => {
     let disposed = false;
     let unlisten: () => void = () => undefined;
-    void listenWindowRenderable((renderable) => {
-      if (!disposed) setWindowRenderability(renderable);
-    }).then((nextUnlisten) => {
-      if (disposed) nextUnlisten();
-      else unlisten = nextUnlisten;
-    });
+    void listenWindowRenderable(
+      (renderable) => {
+        if (disposed) return;
+        setWindowRenderability(renderable);
+        if (renderable === true) {
+          setNativeRenderabilityUnavailable(false);
+        }
+      },
+      {
+        onNativeUnavailable: () => {
+          if (!disposed) setNativeRenderabilityUnavailable(true);
+        },
+      },
+    )
+      .then((nextUnlisten) => {
+        if (disposed) nextUnlisten();
+        else unlisten = nextUnlisten;
+      })
+      .catch(() => {
+        if (!disposed) setNativeRenderabilityUnavailable(true);
+      });
     return () => {
       disposed = true;
       unlisten();
@@ -613,6 +635,7 @@ export function App() {
           handleDefaultQualityChange={handleDefaultQualityChange}
           closeSettings={closeSettings}
           windowRenderable={windowRenderable}
+          staticVisualRenderable={staticVisualRenderable}
           authRecovering={authRecovering}
           authSnapshot={authSnapshot}
           librarySection={librarySection}

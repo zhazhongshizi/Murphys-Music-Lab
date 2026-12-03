@@ -23,13 +23,13 @@ import {
   useCoverPalette,
 } from "./coverPalette";
 
-const { getCoverImageMock } = vi.hoisted(() => ({ getCoverImageMock: vi.fn() }));
-vi.mock("../../backend/coverAdapter", () => ({ getCoverImage: getCoverImageMock }));
+const { acquireCoverObjectUrlMock } = vi.hoisted(() => ({ acquireCoverObjectUrlMock: vi.fn() }));
+vi.mock("../../backend/coverAdapter", () => ({ acquireCoverObjectUrl: acquireCoverObjectUrlMock }));
 
 describe("coverPalette 调色与代表色提取", () => {
   beforeEach(() => {
     clearPaletteCache();
-    getCoverImageMock.mockReset();
+    acquireCoverObjectUrlMock.mockReset();
   });
 
   it("RGB 与 HSL 色彩空间互转保持一致", () => {
@@ -204,35 +204,244 @@ describe("coverPalette 调色与代表色提取", () => {
     expect(result.current.palette).toEqual(DEFAULT_PALETTE);
     expect(result.current.intensityValue).toBe(0);
   });
-  it("封面异步解码结束前不释放 URL，切歌时取消且只释放一次", async () => {
-    const images: Array<{ onload?: () => void; onerror?: () => void }> = [];
+  it("封面异步解码结束前不释放租约，切歌/卸载时取消且只释放一次", async () => {
+    const images: Array<{ onload?: (() => void) | null; onerror?: (() => void) | null; src: string }> = [];
     const OriginalImage = globalThis.Image;
-    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:delayed-palette");
-    vi.stubGlobal("Image", class { constructor() { images.push(this); } onload?: () => void; onerror?: () => void; src = ""; crossOrigin = ""; });
-    getCoverImageMock.mockResolvedValue({ mimeType: "image/png", bytes: new Uint8Array([1]) });
+    const releaseMock = vi.fn();
+    vi.stubGlobal("Image", class {
+      constructor() { images.push(this); }
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+      crossOrigin = "";
+    });
+    acquireCoverObjectUrlMock.mockImplementation(async (cacheKey: string) => ({
+      url: "blob:delayed-palette",
+      mimeType: "image/png" as const,
+      cacheKey,
+      release: releaseMock,
+    }));
     try {
       const track = { id: "delayed", accent: "#61858b", coverCacheKey: "delayed-cover" };
       const view = renderHook(({ track }) => useCoverPalette(track), { initialProps: { track } });
       await act(async () => { await Promise.resolve(); });
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledWith("delayed-cover", {
+        signal: expect.any(AbortSignal),
+      });
       expect(images).toHaveLength(1);
-      expect(revoke).not.toHaveBeenCalled();
+      expect(releaseMock).not.toHaveBeenCalled();
       const style = view.result.current.style;
       view.rerender({ track: { ...track } });
       expect(view.result.current.style).toBe(style);
       await act(async () => images[0]!.onerror?.());
-      expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:delayed-palette");
+      expect(releaseMock).toHaveBeenCalledTimes(1);
       view.unmount();
-      expect(revoke).toHaveBeenCalledTimes(1);
-      clearPaletteCache(); revoke.mockClear(); images.length = 0;
+      expect(releaseMock).toHaveBeenCalledTimes(1);
+
+      clearPaletteCache(); releaseMock.mockClear(); images.length = 0;
       const cancelled = renderHook(() => useCoverPalette(track));
       await act(async () => { await Promise.resolve(); });
+      const signal = acquireCoverObjectUrlMock.mock.calls[1]?.[1]?.signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
       cancelled.unmount();
-      await act(async () => images[0]!.onerror?.());
-      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(signal.aborted).toBe(true);
+      expect(images[0]!.src).toBe("");
+      expect(images[0]!.onload).toBeNull();
+      expect(images[0]!.onerror).toBeNull();
+      await act(async () => { await Promise.resolve(); });
+      expect(releaseMock).toHaveBeenCalledTimes(1);
       expect(getCachedPalette("delayed-cover")).toBeUndefined();
     } finally {
-      vi.stubGlobal("Image", OriginalImage); create.mockRestore(); revoke.mockRestore();
+      vi.stubGlobal("Image", OriginalImage);
+    }
+  });
+
+  it("extractPaletteFromImageUrl 在已中止或加载中途 abort 时跳过画布像素提取并清理 Image", async () => {
+    const images: Array<{ onload?: (() => void) | null; onerror?: (() => void) | null; src: string }> = [];
+    const OriginalImage = globalThis.Image;
+    const drawImage = vi.fn();
+    const getImageData = vi.fn();
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+      getImageData,
+    } as unknown as ReturnType<HTMLCanvasElement["getContext"]>);
+    vi.stubGlobal("Image", class {
+      constructor() { images.push(this); }
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+      crossOrigin = "";
+    });
+
+    try {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(extractPaletteFromImageUrl("blob:pre-aborted", "#789575", preAborted.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      expect(images).toHaveLength(0);
+
+      const midController = new AbortController();
+      const promise = extractPaletteFromImageUrl("blob:mid-abort", "#789575", midController.signal);
+      expect(images).toHaveLength(1);
+      midController.abort();
+      await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+      expect(images[0]!.src).toBe("");
+      expect(images[0]!.onload).toBeNull();
+      expect(images[0]!.onerror).toBeNull();
+      expect(getContextSpy).not.toHaveBeenCalled();
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(getImageData).not.toHaveBeenCalled();
+    } finally {
+      getContextSpy.mockRestore();
+      vi.stubGlobal("Image", OriginalImage);
+    }
+  });
+
+  it("useCoverPalette 在 enabled=false 隐藏期间跳过 B/C 取色与状态提交，恢复时仅处理当前曲目 C 并命中缓存", async () => {
+    const OriginalImage = globalThis.Image;
+    const releaseCalls: string[] = [];
+    const colorByUrl = new Map<string, [number, number, number]>([
+      ["blob:cover-a", [180, 70, 60]],
+      ["blob:cover-b", [60, 120, 200]],
+      ["blob:cover-c", [70, 175, 115]],
+    ]);
+    const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+      let drawnUrl = "";
+      return {
+        drawImage: vi.fn((img: { src: string }) => { drawnUrl = img.src; }),
+        getImageData: vi.fn(() => {
+          const rgb = colorByUrl.get(drawnUrl) ?? [100, 100, 100];
+          const data = new Uint8ClampedArray(32 * 32 * 4);
+          for (let i = 0; i < data.length; i += 4) {
+            data[i] = rgb[0];
+            data[i + 1] = rgb[1];
+            data[i + 2] = rgb[2];
+            data[i + 3] = 255;
+          }
+          return { width: 32, height: 32, data };
+        }),
+      } as unknown as ReturnType<HTMLCanvasElement["getContext"]>;
+    });
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      crossOrigin = "";
+      private _src = "";
+      get src() { return this._src; }
+      set src(val: string) {
+        this._src = val;
+        if (val) queueMicrotask(() => this.onload?.());
+      }
+    });
+    acquireCoverObjectUrlMock.mockImplementation(async (cacheKey: string) => ({
+      url: `blob:${cacheKey}`,
+      mimeType: "image/png" as const,
+      cacheKey,
+      release: () => releaseCalls.push(cacheKey),
+    }));
+
+    try {
+      const trackA = { id: "a", accent: "#111111", coverCacheKey: "cover-a" };
+      const trackB = { id: "b", accent: "#222222", coverCacheKey: "cover-b" };
+      const trackC = { id: "c", accent: "#333333", coverCacheKey: "cover-c" };
+
+      const view = renderHook(
+        ({ track, enabled }) => useCoverPalette(track, "standard", { enabled }),
+        { initialProps: { track: trackA, enabled: true } },
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(view.result.current.palette.primary).toBe("rgb(180 70 60)");
+      expect(releaseCalls).toEqual(["cover-a"]);
+      acquireCoverObjectUrlMock.mockClear();
+
+      // Hide -> switch B -> switch C: zero cover URL acquisitions or extractions while hidden
+      view.rerender({ track: trackA, enabled: false });
+      view.rerender({ track: trackB, enabled: false });
+      view.rerender({ track: trackC, enabled: false });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(acquireCoverObjectUrlMock).not.toHaveBeenCalled();
+      expect(getCachedPalette("cover-b")).toBeUndefined();
+      expect(getCachedPalette("cover-c")).toBeUndefined();
+      // Palette state must not churn while disabled
+      expect(view.result.current.palette.primary).toBe("rgb(180 70 60)");
+
+      // Restore on C: extracts only cover-c
+      view.rerender({ track: trackC, enabled: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledTimes(1);
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledWith("cover-c", { signal: expect.any(AbortSignal) });
+      expect(view.result.current.palette.primary).toBe("rgb(70 175 115)");
+      expect(getCachedPalette("cover-c")?.primary).toBe("rgb(70 175 115)");
+
+      // Hide on C -> switch to cached A while hidden -> restore on A: hits paletteCache with 0 IPC/URL
+      acquireCoverObjectUrlMock.mockClear();
+      view.rerender({ track: trackC, enabled: false });
+      view.rerender({ track: trackA, enabled: false });
+      view.rerender({ track: trackA, enabled: true });
+      expect(acquireCoverObjectUrlMock).not.toHaveBeenCalled();
+      expect(view.result.current.palette.primary).toBe("rgb(180 70 60)");
+    } finally {
+      getContextSpy.mockRestore();
+      vi.stubGlobal("Image", OriginalImage);
+    }
+  });
+
+  it("useCoverPalette 在隐藏前发起的在途任务被中止后不会提交过期结果或污染缓存", async () => {
+    const OriginalImage = globalThis.Image;
+    let resolveLateLease!: (lease: { url: string; mimeType: "image/png"; cacheKey: string; release: () => void }) => void;
+    const lateRelease = vi.fn();
+    const imageInstances: number[] = [];
+    vi.stubGlobal("Image", class {
+      constructor() { imageInstances.push(1); }
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = "";
+      crossOrigin = "";
+    });
+    acquireCoverObjectUrlMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveLateLease = resolve; }),
+    );
+
+    try {
+      const trackA = { id: "inflight-a", accent: "#61858b", coverCacheKey: "inflight-cover-a" };
+      const view = renderHook(
+        ({ enabled }) => useCoverPalette(trackA, "standard", { enabled }),
+        { initialProps: { enabled: true } },
+      );
+      const signal = acquireCoverObjectUrlMock.mock.calls[0]?.[1]?.signal as AbortSignal;
+      expect(signal.aborted).toBe(false);
+
+      // Hide before acquireCoverObjectUrl resolves
+      view.rerender({ enabled: false });
+      expect(signal.aborted).toBe(true);
+
+      // Even if a mock resolves late after abort, lease is released immediately and Image is never created
+      resolveLateLease({
+        url: "blob:late-a",
+        mimeType: "image/png",
+        cacheKey: "inflight-cover-a",
+        release: lateRelease,
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(lateRelease).toHaveBeenCalledTimes(1);
+      expect(imageInstances).toHaveLength(0);
+      expect(getCachedPalette("inflight-cover-a")).toBeUndefined();
+    } finally {
+      vi.stubGlobal("Image", OriginalImage);
     }
   });
 

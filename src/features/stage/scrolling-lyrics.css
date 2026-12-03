@@ -99,7 +99,6 @@
 }
 
 .lyrics-word {
-  --word-p: 0%;
   --wipe-x: -40px;
   --word-lift: 0;
   display: inline-block;

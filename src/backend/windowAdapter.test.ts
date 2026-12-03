@@ -392,6 +392,117 @@ describe("窗口控制适配器 (windowAdapter)", () => {
       unlisten();
     });
 
+    it("原生探测成功时不触发 onNativeUnavailable，在 listen/onFocusChanged/isVisible/isMinimized 失败时触发", async () => {
+      (window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+
+      // 1. Native succeeds -> onNativeUnavailable NOT called
+      vi.doMock("@tauri-apps/api/event", () => ({
+        listen: vi.fn().mockResolvedValue(vi.fn()),
+      }));
+      vi.doMock("@tauri-apps/api/window", () => ({
+        getCurrentWindow: () => ({
+          isVisible: vi.fn().mockResolvedValue(true),
+          isMinimized: vi.fn().mockResolvedValue(false),
+          onResized: vi.fn().mockResolvedValue(vi.fn()),
+          onFocusChanged: vi.fn().mockResolvedValue(vi.fn()),
+        }),
+      }));
+      let onUnavailable = vi.fn();
+      let callback = vi.fn();
+      let unlisten = await listenWindowRenderable(callback, { onNativeUnavailable: onUnavailable });
+      expect(callback.mock.calls).toEqual([[null], [true]]);
+      expect(onUnavailable).not.toHaveBeenCalled();
+      unlisten();
+
+      // 2. listen() rejects -> onNativeUnavailable fires
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.doUnmock("@tauri-apps/api/window");
+      vi.resetModules();
+      vi.doMock("@tauri-apps/api/event", () => ({
+        listen: vi.fn().mockRejectedValue(new Error("listen failed")),
+      }));
+      vi.doMock("@tauri-apps/api/window", () => ({
+        getCurrentWindow: () => ({
+          isVisible: vi.fn().mockResolvedValue(true),
+          isMinimized: vi.fn().mockResolvedValue(false),
+        }),
+      }));
+      let mod = await import("./windowAdapter");
+      onUnavailable = vi.fn();
+      callback = vi.fn();
+      unlisten = await mod.listenWindowRenderable(callback, { onNativeUnavailable: onUnavailable });
+      expect(callback.mock.calls).toEqual([[null]]);
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      unlisten();
+
+      // 3. onFocusChanged() rejects -> onNativeUnavailable fires
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.doUnmock("@tauri-apps/api/window");
+      vi.resetModules();
+      vi.doMock("@tauri-apps/api/event", () => ({
+        listen: vi.fn().mockResolvedValue(vi.fn()),
+      }));
+      vi.doMock("@tauri-apps/api/window", () => ({
+        getCurrentWindow: () => ({
+          onResized: vi.fn().mockResolvedValue(vi.fn()),
+          onFocusChanged: vi.fn().mockRejectedValue(new Error("focus listener failed")),
+        }),
+      }));
+      mod = await import("./windowAdapter");
+      onUnavailable = vi.fn();
+      callback = vi.fn();
+      unlisten = await mod.listenWindowRenderable(callback, { onNativeUnavailable: onUnavailable });
+      expect(callback.mock.calls).toEqual([[null]]);
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      unlisten();
+
+      // 4. isVisible() rejects -> onNativeUnavailable fires
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.doUnmock("@tauri-apps/api/window");
+      vi.resetModules();
+      vi.doMock("@tauri-apps/api/event", () => ({
+        listen: vi.fn().mockResolvedValue(vi.fn()),
+      }));
+      vi.doMock("@tauri-apps/api/window", () => ({
+        getCurrentWindow: () => ({
+          isVisible: vi.fn().mockRejectedValue(new Error("isVisible failed")),
+          isMinimized: vi.fn().mockResolvedValue(false),
+          onResized: vi.fn().mockResolvedValue(vi.fn()),
+          onFocusChanged: vi.fn().mockResolvedValue(vi.fn()),
+        }),
+      }));
+      mod = await import("./windowAdapter");
+      onUnavailable = vi.fn();
+      callback = vi.fn();
+      unlisten = await mod.listenWindowRenderable(callback, { onNativeUnavailable: onUnavailable });
+      expect(callback.mock.calls).toEqual([[null]]);
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      unlisten();
+
+      // 5. isMinimized() rejects -> minimized stays null after isVisible -> onNativeUnavailable fires
+      vi.doUnmock("@tauri-apps/api/event");
+      vi.doUnmock("@tauri-apps/api/window");
+      vi.resetModules();
+      vi.doMock("@tauri-apps/api/event", () => ({
+        listen: vi.fn().mockResolvedValue(vi.fn()),
+      }));
+      vi.doMock("@tauri-apps/api/window", () => ({
+        getCurrentWindow: () => ({
+          isVisible: vi.fn().mockResolvedValue(true),
+          isMinimized: vi.fn().mockRejectedValue(new Error("isMinimized failed")),
+          onResized: vi.fn().mockResolvedValue(vi.fn()),
+          onFocusChanged: vi.fn().mockResolvedValue(vi.fn()),
+        }),
+      }));
+      mod = await import("./windowAdapter");
+      onUnavailable = vi.fn();
+      callback = vi.fn();
+      unlisten = await mod.listenWindowRenderable(callback, { onNativeUnavailable: onUnavailable });
+      expect(callback.mock.calls).toEqual([[null]]);
+      expect(onUnavailable).toHaveBeenCalledTimes(1);
+      unlisten();
+    });
+
     it("进入 Mini 保存普通窗口快照、调整尺寸并恢复尺寸位置", async () => {
       (window as unknown as { __TAURI_INTERNALS__: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
 

@@ -267,4 +267,200 @@ describe("CachedGlow 192x108 高斯抖动轻量化流体引擎", () => {
     expect(putImageData).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("renderable={false} 时清理定时器并跳过 B/C 栅格化，恢复后立即绘制 C 且不累积定时器", () => {
+    vi.useFakeTimers();
+    const { putImageData, createImageData, snapshots } = mockCanvas2d();
+
+    const kinds = ["field", "immersive-light", "immersive-dark", "artwork-core"] as const;
+    for (const kind of kinds) {
+      putImageData.mockClear();
+      createImageData.mockClear();
+      snapshots.length = 0;
+
+      const view = render(
+        <CachedGlow
+          kind={kind}
+          paletteKey="track-a"
+          renderable={true}
+          animate={kind !== "artwork-core"}
+          intensity="standard"
+          primaryColor="rgb(200 20 20)"
+          vibrantColor="rgb(200 20 20)"
+          ambientColor="rgb(200 20 20)"
+          topColor="rgb(200 20 20)"
+        />,
+      );
+
+      const root = view.container.firstElementChild as HTMLElement;
+      expect(putImageData).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(kind === "artwork-core" ? 0 : 1);
+
+      // Hide: timer cleared immediately, 0 putImageData while hidden across B and C
+      putImageData.mockClear();
+      view.rerender(
+        <CachedGlow
+          kind={kind}
+          paletteKey="track-a"
+          renderable={false}
+          animate={kind !== "artwork-core"}
+          intensity="standard"
+          primaryColor="rgb(200 20 20)"
+          vibrantColor="rgb(200 20 20)"
+          ambientColor="rgb(200 20 20)"
+          topColor="rgb(200 20 20)"
+        />,
+      );
+      expect(root).toHaveAttribute("data-animating", "false");
+      expect(vi.getTimerCount()).toBe(0);
+      expect(putImageData).not.toHaveBeenCalled();
+
+      view.rerender(
+        <CachedGlow
+          kind={kind}
+          paletteKey="track-b"
+          renderable={false}
+          animate={kind !== "artwork-core"}
+          intensity="standard"
+          primaryColor="rgb(20 40 210)"
+          vibrantColor="rgb(20 40 210)"
+          ambientColor="rgb(20 40 210)"
+          topColor="rgb(20 40 210)"
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+
+      view.rerender(
+        <CachedGlow
+          kind={kind}
+          paletteKey="track-c"
+          renderable={false}
+          animate={kind !== "artwork-core"}
+          intensity="standard"
+          primaryColor="rgb(30 190 90)"
+          vibrantColor="rgb(30 190 90)"
+          ambientColor="rgb(30 190 90)"
+          topColor="rgb(30 190 90)"
+        />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(putImageData).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Restore on C: renders C immediately with dominant green channel
+      snapshots.length = 0;
+      view.rerender(
+        <CachedGlow
+          kind={kind}
+          paletteKey="track-c"
+          renderable={true}
+          animate={kind !== "artwork-core"}
+          intensity="standard"
+          primaryColor="rgb(30 190 90)"
+          vibrantColor="rgb(30 190 90)"
+          ambientColor="rgb(30 190 90)"
+          topColor="rgb(30 190 90)"
+        />,
+      );
+      expect(putImageData).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(kind === "artwork-core" ? 0 : 1);
+      expect(root).toHaveAttribute("data-animating", kind === "artwork-core" ? "false" : "true");
+
+      const restoredFrame = snapshots[0]!;
+      let maxGreen = 0;
+      let maxRed = 0;
+      for (let i = 0; i < restoredFrame.length; i += 4) {
+        if (restoredFrame[i + 3]! > 10) {
+          maxRed = Math.max(maxRed, restoredFrame[i]!);
+          maxGreen = Math.max(maxGreen, restoredFrame[i + 1]!);
+        }
+      }
+      expect(maxGreen).toBeGreaterThan(maxRed);
+
+      // Rapid show/hide toggling must never accumulate timers
+      for (let step = 0; step < 5; step += 1) {
+        view.rerender(
+          <CachedGlow
+            kind={kind}
+            paletteKey="track-c"
+            renderable={false}
+            animate={kind !== "artwork-core"}
+            intensity="standard"
+            primaryColor="rgb(30 190 90)"
+            vibrantColor="rgb(30 190 90)"
+            ambientColor="rgb(30 190 90)"
+            topColor="rgb(30 190 90)"
+          />,
+        );
+        expect(vi.getTimerCount()).toBe(0);
+        view.rerender(
+          <CachedGlow
+            kind={kind}
+            paletteKey="track-c"
+            renderable={true}
+            animate={kind !== "artwork-core"}
+            intensity="standard"
+            primaryColor="rgb(30 190 90)"
+            vibrantColor="rgb(30 190 90)"
+            ambientColor="rgb(30 190 90)"
+            topColor="rgb(30 190 90)"
+          />,
+        );
+        expect(vi.getTimerCount()).toBe(kind === "artwork-core" ? 0 : 1);
+      }
+
+      view.unmount();
+      expect(vi.getTimerCount()).toBe(0);
+      cleanup();
+    }
+  });
+
+  it("初始挂载即 renderable={false} 时零绘制且零定时器，首次变为 true 后正常首绘", () => {
+    vi.useFakeTimers();
+    const { putImageData, createImageData } = mockCanvas2d();
+
+    const view = render(
+      <CachedGlow
+        kind="field"
+        paletteKey="startup-null"
+        renderable={false}
+        animate={true}
+        intensity="standard"
+        primaryColor="rgb(120 149 117)"
+        vibrantColor="rgb(184 199 122)"
+        ambientColor="rgb(25 54 43)"
+        topColor="rgb(33 62 51)"
+      />,
+    );
+
+    const root = view.container.firstElementChild as HTMLElement;
+    expect(root).toHaveAttribute("data-cached", "true");
+    expect(root).toHaveAttribute("data-animating", "false");
+    expect(createImageData).not.toHaveBeenCalled();
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    view.rerender(
+      <CachedGlow
+        kind="field"
+        paletteKey="startup-true"
+        renderable={true}
+        animate={false}
+        intensity="standard"
+        primaryColor="rgb(120 149 117)"
+        vibrantColor="rgb(184 199 122)"
+        ambientColor="rgb(25 54 43)"
+        topColor="rgb(33 62 51)"
+      />,
+    );
+
+    expect(createImageData).toHaveBeenCalledTimes(1);
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(root).toHaveAttribute("data-animating", "false");
+  });
 });

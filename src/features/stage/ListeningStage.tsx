@@ -92,6 +92,7 @@ export function ListeningStage({
   glowIntensity,
   glowColors,
   wordMotionEnabled = false,
+  windowRenderable = true,
   windowActive = true,
   onEnterImmersiveLyrics,
 }: {
@@ -103,6 +104,7 @@ export function ListeningStage({
   readonly glowIntensity?: GlowIntensityLevel;
   readonly glowColors?: ListeningStageGlowColors;
   readonly wordMotionEnabled?: boolean;
+  readonly windowRenderable?: boolean;
   readonly windowActive?: boolean;
   readonly onEnterImmersiveLyrics?: () => void;
 }) {
@@ -134,6 +136,7 @@ export function ListeningStage({
         <CachedGlow
           kind="artwork-core"
           paletteKey={glowPaletteKey}
+          renderable={windowRenderable}
           intensity={glowIntensity}
           primaryColor={glowColors?.primary}
           vibrantColor={glowColors?.vibrant}
@@ -147,7 +150,7 @@ export function ListeningStage({
           <span>{localFormat ? "LOCAL MUSIC" : nativeMode ? trackProvider(track.id) === "qqmusic" ? "QQ LIVE" : SOURCE_LABELS[trackProvider(track.id) ?? "qqmusic"] : "LOCAL FIXTURE"}</span>
           <span>{nativeMode ? "NATIVE SESSION" : "SESSION 01"}</span>
         </div>
-        <AlbumArtwork track={track} />
+        <AlbumArtwork track={track} renderable={windowRenderable} />
         <div key={track.id} className="stage__metadata">
           <p className="stage__album">{track.album}</p>
           <h1>{track.title}</h1>

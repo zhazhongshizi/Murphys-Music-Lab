@@ -56,6 +56,7 @@ interface GaussianOrb {
 export interface CachedGlowProps {
   readonly kind: "field" | "artwork-core" | "immersive-light" | "immersive-dark";
   readonly paletteKey: string;
+  readonly renderable?: boolean;
   readonly animate?: boolean;
   readonly intensity?: GlowIntensityLevel;
   readonly primaryColor?: string;
@@ -309,6 +310,7 @@ function readReducedMotion(): boolean {
 export function CachedGlow({
   kind,
   paletteKey,
+  renderable = true,
   animate = false,
   intensity,
   primaryColor,
@@ -348,6 +350,14 @@ export function CachedGlow({
     const root = rootRef.current;
     const canvas = canvasRef.current;
     if (!root || !canvas) return;
+
+    root.dataset.cached = "true";
+    if (!renderable) {
+      root.dataset.animating = "false";
+      displayedColorsRef.current = null;
+      transitionRef.current = null;
+      return;
+    }
 
     const styles = typeof getComputedStyle === "function" ? getComputedStyle(root) : null;
     const intensityValue =
@@ -518,6 +528,7 @@ export function CachedGlow({
   }, [
     kind,
     paletteKey,
+    renderable,
     animate,
     intensity,
     primaryColor,

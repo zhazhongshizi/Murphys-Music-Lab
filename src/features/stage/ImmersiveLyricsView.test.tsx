@@ -132,7 +132,6 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(second).toHaveAttribute("data-word-state", "singing");
     expect(first!.style.getPropertyValue("--wipe-x")).toBe("16px");
     expect(second!.style.getPropertyValue("--wipe-x")).toBe("-16px");
-    expect(first!.style.getPropertyValue("--word-p")).toBe("50%");
 
     frame(1_725);
     expect(first).toHaveAttribute("data-word-state", "sung");
@@ -140,11 +139,11 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(third).toHaveAttribute("data-word-state", "singing");
     expect(fourth).toHaveAttribute("data-word-state", "singing");
     writes.forEach((write) => write.mockClear());
-    frame(1_740);
+    frame(1_742);
     expect(writtenProperties(0)).toEqual([]);
     expect(writtenProperties(6)).toEqual([]);
     expect(writtenProperties(2)).toEqual(["--wipe-x"]);
-    expect(writtenProperties(3).sort()).toEqual(["--wipe-x", "--word-p"]);
+    expect(writtenProperties(3)).toEqual(["--wipe-x"]);
 
     // Seek through the clock subscription, without running another animation frame.
     publishTestPosition(625);
@@ -163,6 +162,51 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(pendingFrames.size).toBe(1);
     view.unmount();
     expect(pendingFrames.size).toBe(0);
+  });
+
+  it.each([
+    { variant: "stage", hz: 50, expected: 50 },
+    { variant: "stage", hz: 60, expected: 60 },
+    { variant: "stage", hz: 120, expected: 60 },
+    { variant: "stage", hz: 144, expected: 60 },
+    { variant: "immersive", hz: 144, expected: 144 },
+  ] as const)("writes $variant at $expected Hz on a $hz Hz clock", ({ variant, hz, expected }) => {
+    let now = 0;
+    const { paint } = mockLyricFrames();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const lyrics = [{ atMs: 0, original: "長", words: [{ text: "長", atMs: 0, durationMs: 1_000 }] }];
+    publishTestPosition(0);
+    const view = render(<ScrollingLyrics lyrics={lyrics} activeIndex={0} playbackActive variant={variant} />);
+    const word = view.container.querySelector<HTMLElement>(".lyrics-word")!;
+    const writes = vi.spyOn(word.style, "setProperty");
+    for (let frame = 1; frame <= hz; frame += 1) {
+      now = frame * 1_000 / hz;
+      paint();
+    }
+    expect(writes.mock.calls.filter(([name]) => name === "--wipe-x")).toHaveLength(expected);
+    expect(word.style.getPropertyValue("--wipe-x")).toBe("32px");
+  });
+
+  it("updates the stage on the first high-refresh frame that crosses a word attack", () => {
+    let now = 0;
+    const { paint } = mockLyricFrames();
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const lyrics = [{ atMs: 0, original: "前後", words: [
+      { text: "前", atMs: 0, durationMs: 25 },
+      { text: "後", atMs: 25, durationMs: 1_000 },
+    ] }];
+    publishTestPosition(0);
+    const view = render(<ScrollingLyrics lyrics={lyrics} activeIndex={0} playbackActive />);
+    const [, second] = view.container.querySelectorAll<HTMLElement>(".lyrics-word");
+    for (let frame = 1; frame <= 3; frame += 1) {
+      now = frame * 1_000 / 144;
+      paint();
+    }
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("-5.3px");
+    now = 4 * 1_000 / 144;
+    paint();
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("0.1px");
+    expect(second!.style.getPropertyValue("--word-lift")).not.toBe("0");
   });
 
   it("stops the stage sweep behind the queue and settings and opens on the current interpolated line", () => {
@@ -186,7 +230,7 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(sweep()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回歌词" }));
     expect(sweep()).toHaveTextContent("中");
-    expect(sweep()?.style.getPropertyValue("--word-p")).toBe("33.3%");
+    expect(sweep()?.style.getPropertyValue("--wipe-x")).toBe("10.7px");
     expect(pendingFrames.size).toBe(1);
 
     view.rerender(<ListeningStage wordMotionEnabled settings={<p>测试设置</p>} />);
@@ -196,7 +240,7 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(sweep()).toBeNull();
     view.rerender(<ListeningStage wordMotionEnabled />);
     expect(sweep()).toHaveTextContent("后");
-    expect(sweep()?.style.getPropertyValue("--word-p")).toBe("20%");
+    expect(sweep()?.style.getPropertyValue("--wipe-x")).toBe("6.4px");
     expect(pendingFrames.size).toBe(1);
   });
 
@@ -302,11 +346,11 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     publishTestPosition(2_000);
     expect(pendingFrames.size).toBe(0);
     publishTestPosition(5_250);
-    expect(second!.style.getPropertyValue("--word-p")).toBe("50%");
+    expect(second!.style.getPropertyValue("--wipe-x")).toBe("16px");
     expect(pendingFrames.size).toBe(1);
     publishTestPosition(2_000);
     publishTestPosition(200);
-    expect(first!.style.getPropertyValue("--word-p")).toBe("50%");
+    expect(first!.style.getPropertyValue("--wipe-x")).toBe("16px");
     expect(second).toHaveAttribute("data-word-state", "unsung");
     expect(pendingFrames.size).toBe(1);
 
@@ -458,7 +502,7 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     const wordsAtPreRoll = line2.querySelectorAll<HTMLElement>(".lyrics-word");
     expect(wordsAtPreRoll).toHaveLength(4);
     expect(wordsAtPreRoll[0]?.dataset.wordState).toBe("unsung");
-    expect(wordsAtPreRoll[0]?.style.getPropertyValue("--word-p")).toBe("0%");
+    expect(wordsAtPreRoll[0]?.style.getPropertyValue("--word-lift")).toBe("0");
 
     // Wait ~120ms more (~4,060ms interpolated, mid-syllable on Word #1 "初", STILL before any 4,180ms poll!)
     await act(async () => {
@@ -467,7 +511,7 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     expect(wordsAtPreRoll[0]?.dataset.wordState).toBe("singing");
     const firstWordLift = Number(wordsAtPreRoll[0]?.style.getPropertyValue("--word-lift") || "0");
     expect(firstWordLift).toBeGreaterThan(0);
-    expect(wordsAtPreRoll[1]?.style.getPropertyValue("--word-p")).toBe("0%");
+    expect(wordsAtPreRoll[1]?.style.getPropertyValue("--word-lift")).toBe("0");
   });
 
   it("keeps word-by-word motion live on a second monitor when Game Mode is off, and switches to 0-FPS punctual line sync when Game Mode is on", async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
-import { getCoverImage } from "../../backend/coverAdapter";
+import { acquireCoverObjectUrl, type CoverObjectUrlLease } from "../../backend/coverAdapter";
 
 export type CoverTone = "dark" | "light";
 export type ImmersiveLyricTheme = "light" | "dark" | "auto";
@@ -472,24 +472,76 @@ export function extractPaletteFromPixels(
   );
 }
 
+function createAbortError(): Error {
+  if (typeof DOMException === "function") {
+    return new DOMException("Palette extraction aborted", "AbortError");
+  }
+  const error = new Error("Palette extraction aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function isAbortError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && (error as { name?: unknown }).name === "AbortError");
+}
+
 /**
  * Extracts colors from an image element or Object URL.
  */
-export async function extractPaletteFromImageUrl(url: string, fallbackAccent?: string): Promise<CoverPalette> {
+export async function extractPaletteFromImageUrl(
+  url: string,
+  fallbackAccent?: string,
+  signal?: AbortSignal,
+): Promise<CoverPalette> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
   if (typeof document === "undefined") {
     return fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE;
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+      img.onload = null;
+      img.onerror = null;
+    };
+
+    const finishAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = "";
+      reject(createAbortError());
+    };
+
+    const onAbort = () => {
+      finishAbort();
+    };
 
     const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = "";
       resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
     }, 2500);
 
+    signal?.addEventListener("abort", onAbort, { once: true });
+
     img.onload = () => {
-      clearTimeout(timeout);
+      if (settled) return;
+      if (signal?.aborted) {
+        finishAbort();
+        return;
+      }
+      settled = true;
+      cleanup();
       try {
         const canvas = document.createElement("canvas");
         canvas.width = 32;
@@ -510,9 +562,20 @@ export async function extractPaletteFromImageUrl(url: string, fallbackAccent?: s
     };
 
     img.onerror = () => {
-      clearTimeout(timeout);
+      if (settled) return;
+      if (signal?.aborted) {
+        finishAbort();
+        return;
+      }
+      settled = true;
+      cleanup();
       resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
     };
+
+    if (signal?.aborted) {
+      finishAbort();
+      return;
+    }
 
     img.src = url;
   });
@@ -623,13 +686,19 @@ export function deriveImmersiveLyricTokens(
   };
 }
 
+export interface UseCoverPaletteOptions {
+  readonly enabled?: boolean;
+}
+
 /**
  * React hook to observe and resolve the cover palette for the active track.
  */
 export function useCoverPalette(
   track: PaletteTrack | null,
-  intensityLevel: GlowIntensityLevel = "standard"
+  intensityLevel: GlowIntensityLevel = "standard",
+  options?: UseCoverPaletteOptions,
 ) {
+  const enabled = options?.enabled ?? true;
   const [palette, setPalette] = useState<CoverPalette>(() => {
     if (!track) return DEFAULT_PALETTE;
     const cacheKey = track.coverCacheKey || track.id;
@@ -637,6 +706,10 @@ export function useCoverPalette(
   });
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
     if (!track) {
       setPalette(DEFAULT_PALETTE);
       return;
@@ -652,49 +725,49 @@ export function useCoverPalette(
     const fallback = derivePaletteFromAccent(track.accent);
     setPalette(fallback);
 
-    let active = true;
-    let objectUrl: string | null = null;
-
-    if (track.coverCacheKey) {
-      void getCoverImage(track.coverCacheKey).then(
-        (payload) => {
-          if (!active) return;
-          try {
-            const blobBytes = new ArrayBuffer(payload.bytes.byteLength);
-            new Uint8Array(blobBytes).set(payload.bytes);
-            objectUrl = URL.createObjectURL(new Blob([blobBytes], { type: payload.mimeType }));
-            return extractPaletteFromImageUrl(objectUrl, track.accent).then((extracted) => {
-              if (!active) return;
-              paletteCache.set(cacheKey, extracted);
-              setPalette(extracted);
-            });
-          } catch {
-            paletteCache.set(cacheKey, fallback);
-          }
-        },
-        () => {
-          if (active) {
-            paletteCache.set(cacheKey, fallback);
-          }
-        }
-      ).finally(() => {
-        if (objectUrl) {
-          URL.revokeObjectURL(objectUrl);
-          objectUrl = null;
-        }
-      });
-    } else {
+    if (!track.coverCacheKey) {
       paletteCache.set(cacheKey, fallback);
+      return;
     }
+
+    const controller = new AbortController();
+    let active = true;
+
+    void (async () => {
+      let lease: CoverObjectUrlLease | null = null;
+      try {
+        lease = await acquireCoverObjectUrl(track.coverCacheKey!, {
+          signal: controller.signal,
+        });
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        const extracted = await extractPaletteFromImageUrl(
+          lease.url,
+          track.accent,
+          controller.signal,
+        );
+        if (!active || controller.signal.aborted) {
+          return;
+        }
+        paletteCache.set(cacheKey, extracted);
+        setPalette(extracted);
+      } catch (error) {
+        if (!active || controller.signal.aborted || isAbortError(error)) {
+          return;
+        }
+        paletteCache.set(cacheKey, fallback);
+      } finally {
+        lease?.release();
+        lease = null;
+      }
+    })();
 
     return () => {
       active = false;
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-        objectUrl = null;
-      }
+      controller.abort();
     };
-  }, [track?.id, track?.coverCacheKey, track?.accent]);
+  }, [track?.id, track?.coverCacheKey, track?.accent, enabled]);
 
   const intensityValue = GLOW_INTENSITY_VALUES[intensityLevel];
   const style = useMemo(() => getCoverPaletteStyle(palette, intensityValue), [palette, intensityValue]);

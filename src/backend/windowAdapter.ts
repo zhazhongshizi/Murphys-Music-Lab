@@ -214,8 +214,13 @@ function documentIsVisible(): boolean {
 
 export type WindowRenderability = boolean | null;
 
+export interface ListenWindowRenderableOptions {
+  readonly onNativeUnavailable?: () => void;
+}
+
 export async function listenWindowRenderable(
   onRenderable: (renderable: WindowRenderability) => void,
+  options?: ListenWindowRenderableOptions,
 ): Promise<() => void> {
   const native = isTauriRuntime();
   let disposed = false;
@@ -265,6 +270,9 @@ export async function listenWindowRenderable(
     });
     windowVisible = await currentWin.isVisible();
     publish();
+    if (minimized === null && !disposed) {
+      options?.onNativeUnavailable?.();
+    }
   } catch {
     windowVisible = null;
     minimized = null;
@@ -273,6 +281,9 @@ export async function listenWindowRenderable(
     unlistenVisible = () => undefined;
     unlistenMinimized();
     unlistenMinimized = () => undefined;
+    if (!disposed) {
+      options?.onNativeUnavailable?.();
+    }
   }
 
   return cleanup;

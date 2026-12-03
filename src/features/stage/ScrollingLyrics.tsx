@@ -204,6 +204,8 @@ const WAVE_LEAD_PX = 22;
 const WAVE_BARRIER_PX = 104;
 const PHRASE_REST_GAP_MS = 260;
 const AFTERGLOW_DECAY_MS = 260;
+const STAGE_SWEEP_INTERVAL_MS = 1_000 / 60;
+const STAGE_SWEEP_FRAME_TOLERANCE_MS = 1;
 
 interface StreamWordMetric {
   readonly startPx: number;
@@ -274,17 +276,19 @@ function computeGlobalWaveCursor(
 
 function ActiveWordSpans({
   words,
+  limitFrameRate,
   playbackActive,
   explicitPositionMs,
 }: {
   readonly words: readonly TimedLyricWord[];
+  readonly limitFrameRate: boolean;
   readonly playbackActive: boolean;
   readonly explicitPositionMs?: number;
 }) {
   const groups = useMemo(() => groupLyricWordsForLayout(words), [words]);
   const spanRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const metricsRef = useRef<StreamWordMetric[]>([]);
-  const prevStateRef = useRef<{ p: number; x: number; lift: number; state: string }[]>([]);
+  const prevStateRef = useRef<{ x: number; lift: number; state: string }[]>([]);
   const clockRef = useRef<SmoothPlaybackClock | null>(null);
   if (clockRef.current === null) {
     clockRef.current = new SmoothPlaybackClock();
@@ -338,11 +342,8 @@ function ActiveWordSpans({
         const metric = metrics[i];
         if (!span || !word || !metric || metric.isWhitespace) continue;
         const { progress, lift } = computeWordSweep(word, nowPositionMs);
-        if (!moving) {
-          if (word.atMs > nowPositionMs) nextWordMs = Math.min(nextWordMs, word.atMs);
-          else if (progress < 1) moving = true;
-        }
-        const roundedP = Math.round(progress * 1000) / 10;
+        if (word.atMs > nowPositionMs) nextWordMs = Math.min(nextWordMs, word.atMs);
+        else if (progress < 1) moving = true;
         const roundedLift = Math.round(lift * 100) / 100;
         const localWipeX = Math.round((wave.cursorPx - metric.startPx) * 10) / 10;
         const wordState =
@@ -352,11 +353,7 @@ function ActiveWordSpans({
               ? "singing"
               : "unsung";
 
-        const prev = (prevStateRef.current[i] ??= { p: -1, x: 0, lift: -1, state: "" });
-        if (prev.p !== roundedP) {
-          span.style.setProperty("--word-p", `${roundedP}%`);
-          prev.p = roundedP;
-        }
+        const prev = (prevStateRef.current[i] ??= { x: 0, lift: -1, state: "" });
         // Sync the coordinate before showing the gradient again.
         if (wordState === "singing" && (prev.state !== "singing" || prev.x !== localWipeX)) {
           span.style.setProperty("--wipe-x", `${localWipeX}px`);
@@ -371,7 +368,7 @@ function ActiveWordSpans({
           prev.state = wordState;
         }
       }
-      return moving ? null : nextWordMs;
+      return { moving, nextWordMs };
     },
     [words, measureStreamMetrics],
   );
@@ -386,7 +383,6 @@ function ActiveWordSpans({
       for (let i = 0; i < words.length; i += 1) {
         const span = spanRefs.current[i];
         if (!span) continue;
-        span.style.setProperty("--word-p", "100%");
         span.style.setProperty("--word-lift", "0");
         span.dataset.wordState = "sung";
       }
@@ -407,6 +403,8 @@ function ActiveWordSpans({
     }
     let rafId: number | null = null;
     let timerId: number | null = null;
+    let nextFrameAtMs = Number.NEGATIVE_INFINITY;
+    let nextWordBoundaryMs = Number.POSITIVE_INFINITY;
     const clearScheduledUpdate = () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (timerId !== null) window.clearTimeout(timerId);
@@ -414,26 +412,46 @@ function ActiveWordSpans({
       timerId = null;
     };
 
-    const syncAndSchedule = (fromClock = false) => {
+    const requestFrame = () => {
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        syncAndSchedule("frame");
+      });
+    };
+
+    const syncAndSchedule = (source?: "clock" | "frame") => {
       clearScheduledUpdate();
       const nowMs = nowPerfMs();
-      const positionMs = explicitPositionMs ?? (fromClock
+      const positionMs = explicitPositionMs ?? (source === "clock"
         ? readInterpolatedPositionMs(nowMs)
         : clockRef.current!.sample(nowMs));
-      const nextWordMs = applySweepAt(positionMs);
       const anchor = getPlaybackClockAnchor();
-      if (!playbackActive || explicitPositionMs !== undefined || !anchor.isPlaying) return;
-
       const horizonMs = Math.min(
         anchor.positionMs + MAX_INTERPOLATION_LEAD_MS,
         anchor.durationMs > 0 ? anchor.durationMs : Number.POSITIVE_INFINITY,
       );
-      if (nextWordMs === null && positionMs < horizonMs) {
-        rafId = window.requestAnimationFrame(() => {
-          rafId = null;
-          syncAndSchedule();
-        });
-      } else if (nextWordMs !== null && nextWordMs <= horizonMs) {
+      if (limitFrameRate) {
+        const regularFrameDue = nowMs + STAGE_SWEEP_FRAME_TOLERANCE_MS >= nextFrameAtMs;
+        // A word attack and the playback horizon must be handled on their first frame.
+        if (source === "frame" && !regularFrameDue && positionMs < Math.min(nextWordBoundaryMs, horizonMs)) {
+          requestFrame();
+          return;
+        }
+        if (regularFrameDue) {
+          // Keep the cadence when a high-refresh frame arrives between deadlines.
+          nextFrameAtMs = nextFrameAtMs + STAGE_SWEEP_INTERVAL_MS > nowMs
+            ? nextFrameAtMs + STAGE_SWEEP_INTERVAL_MS
+            : nowMs + STAGE_SWEEP_INTERVAL_MS;
+        }
+      }
+
+      const { moving, nextWordMs } = applySweepAt(positionMs);
+      nextWordBoundaryMs = nextWordMs;
+      if (!playbackActive || explicitPositionMs !== undefined || !anchor.isPlaying) return;
+
+      if (moving && positionMs < horizonMs) {
+        requestFrame();
+      } else if (!moving && nextWordMs <= horizonMs) {
         // The clock subscription reschedules boundaries outside the current interpolation window.
         timerId = window.setTimeout(() => {
           timerId = null;
@@ -443,13 +461,13 @@ function ActiveWordSpans({
     };
 
     syncAndSchedule();
-    const unsubscribeClock = subscribePlaybackClock(() => syncAndSchedule(true));
+    const unsubscribeClock = subscribePlaybackClock(() => syncAndSchedule("clock"));
 
     return () => {
       clearScheduledUpdate();
       unsubscribeClock();
     };
-  }, [words, playbackActive, explicitPositionMs, applySweepAt]);
+  }, [words, limitFrameRate, playbackActive, explicitPositionMs, applySweepAt]);
 
   return (
     <>
@@ -1097,6 +1115,7 @@ export function ScrollingLyrics({
                     <p className="lyrics-scroll__original" aria-hidden="true">
                       <ActiveWordSpans
                         words={line.words}
+                        limitFrameRate={variant === "stage"}
                         playbackActive={playbackActive}
                         explicitPositionMs={positionMs}
                       />

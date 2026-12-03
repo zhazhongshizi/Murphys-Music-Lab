@@ -406,6 +406,7 @@ interface NormalModeProps {
   handleDefaultQualityChange: (quality: PlaybackQuality) => Promise<void>;
   closeSettings: () => void;
   windowRenderable: boolean;
+  staticVisualRenderable?: boolean;
   authRecovering: boolean;
   authSnapshot: AuthSnapshot;
   librarySection: LibrarySection;
@@ -448,6 +449,7 @@ export function NormalMode({
   handleDefaultQualityChange,
   closeSettings,
   windowRenderable,
+  staticVisualRenderable = windowRenderable,
   authRecovering,
   authSnapshot,
   librarySection,
@@ -540,6 +542,7 @@ export function NormalMode({
         <CachedGlow
           kind="field"
           paletteKey={glowPaletteKey}
+          renderable={staticVisualRenderable}
           animate={glowMotionActive && !immersiveOpen}
           intensity={glowIntensity}
           primaryColor={glowColors.primary}
@@ -614,6 +617,7 @@ export function NormalMode({
                     glowIntensity={glowIntensity}
                     glowColors={glowColors}
                     wordMotionEnabled={lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && view === "stage" && !stageExiting}
+                    windowRenderable={staticVisualRenderable}
                     windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist}
                     onEnterImmersiveLyrics={() => {
                       setSettingsOpen(false);
@@ -654,6 +658,7 @@ export function NormalMode({
         <PlayerBar
           accountKey={`${authSnapshot.state}:${authSnapshot.state === "authenticated" ? authSnapshot.account?.musicId ?? "guest" : "guest"}:${authRecovering}`}
           authenticated={authSnapshot.state === "authenticated" && !authRecovering}
+          artworkRenderable={staticVisualRenderable}
           onOpenQueue={() => setQueueOpen(true)}
           onOpenStage={baseView !== "stage" || artistNavigation.artist ? () => { artistNavigation.closeArtist(false); setView("stage"); } : undefined}
           queueOpen={queueOpen}
@@ -670,6 +675,7 @@ export function NormalMode({
           onLyricMotionToggle={handleLyricMotionToggle}
           gameModeActive={gameModeActive}
           windowActive={windowRenderable}
+          staticVisualRenderable={staticVisualRenderable}
           closing={immersiveClosing}
           queueOpen={queueOpen}
           onOpenQueue={() => setQueueOpen(true)}

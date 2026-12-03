@@ -112,3 +112,184 @@ export function getPlaylistImage(cacheKey: string): Promise<CoverImagePayload> {
 export async function getArtistImage(avatarCacheKey: string): Promise<CoverImagePayload> {
   return readImage(avatarCacheKey, "artist");
 }
+
+export interface CoverObjectUrlLease {
+  readonly url: string;
+  readonly mimeType: CoverImagePayload["mimeType"];
+  readonly cacheKey: string;
+  release(): void;
+}
+
+export interface AcquireCoverObjectUrlOptions {
+  readonly signal?: AbortSignal;
+}
+
+interface ActiveObjectUrlEntry {
+  readonly cacheKey: string;
+  readonly url: string;
+  readonly mimeType: CoverImagePayload["mimeType"];
+  refCount: number;
+  revoked: boolean;
+}
+
+interface PendingWaiter {
+  readonly signal?: AbortSignal;
+  readonly onAbort?: () => void;
+  resolve(lease: CoverObjectUrlLease): void;
+  reject(reason?: unknown): void;
+}
+
+interface PendingObjectUrlEntry {
+  readonly waiters: Set<PendingWaiter>;
+}
+
+let urlSession = playbackSessionIdentity();
+let activeObjectUrls = new Map<string, ActiveObjectUrlEntry>();
+let pendingObjectUrls = new Map<string, PendingObjectUrlEntry>();
+
+function createAbortError(): Error {
+  const err = new Error("Aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function syncObjectUrlSession(session: number) {
+  if (urlSession === session) return;
+  urlSession = session;
+  activeObjectUrls = new Map();
+  pendingObjectUrls = new Map();
+}
+
+function createObjectUrlLease(
+  entry: ActiveObjectUrlEntry,
+  sessionActiveMap: Map<string, ActiveObjectUrlEntry>,
+): CoverObjectUrlLease {
+  let released = false;
+  return {
+    url: entry.url,
+    mimeType: entry.mimeType,
+    cacheKey: entry.cacheKey,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refCount -= 1;
+      if (entry.refCount <= 0 && !entry.revoked) {
+        entry.revoked = true;
+        if (sessionActiveMap.get(entry.cacheKey) === entry) {
+          sessionActiveMap.delete(entry.cacheKey);
+        }
+        URL.revokeObjectURL(entry.url);
+      }
+    },
+  };
+}
+
+export function acquireCoverObjectUrl(
+  cacheKey: string,
+  options?: AcquireCoverObjectUrlOptions,
+): Promise<CoverObjectUrlLease> {
+  const signal = options?.signal;
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  if (!CACHE_KEY.test(cacheKey)) {
+    return Promise.reject(new CoverAdapterError("QMG-COVER-002"));
+  }
+  const session = playbackSessionIdentity();
+  syncObjectUrlSession(session);
+  const sessionActiveMap = activeObjectUrls;
+  const sessionPendingMap = pendingObjectUrls;
+
+  const active = sessionActiveMap.get(cacheKey);
+  if (active && active.refCount > 0 && !active.revoked) {
+    active.refCount += 1;
+    return Promise.resolve(createObjectUrlLease(active, sessionActiveMap));
+  }
+
+  return new Promise<CoverObjectUrlLease>((resolve, reject) => {
+    let pending = sessionPendingMap.get(cacheKey);
+    const isCreator = !pending;
+    if (!pending) {
+      pending = { waiters: new Set() };
+      sessionPendingMap.set(cacheKey, pending);
+    }
+
+    const waiter: PendingWaiter = {
+      signal,
+      resolve,
+      reject,
+      onAbort: signal
+        ? () => {
+            if (!pending!.waiters.delete(waiter)) return;
+            if (pending!.waiters.size === 0 && sessionPendingMap.get(cacheKey) === pending) {
+              sessionPendingMap.delete(cacheKey);
+            }
+            reject(createAbortError());
+          }
+        : undefined,
+    };
+
+    if (signal && waiter.onAbort) {
+      signal.addEventListener("abort", waiter.onAbort, { once: true });
+    }
+    pending.waiters.add(waiter);
+
+    if (!isCreator) return;
+
+    const currentPending = pending;
+    void readImage(cacheKey, "album").then(
+      (image) => {
+        if (sessionPendingMap.get(cacheKey) === currentPending) {
+          sessionPendingMap.delete(cacheKey);
+        }
+        const liveWaiters = Array.from(currentPending.waiters);
+        currentPending.waiters.clear();
+        for (const item of liveWaiters) {
+          if (item.signal && item.onAbort) {
+            item.signal.removeEventListener("abort", item.onAbort);
+          }
+        }
+        if (liveWaiters.length === 0) return;
+
+        let url: string;
+        try {
+          const blobBytes = new ArrayBuffer(image.bytes.byteLength);
+          new Uint8Array(blobBytes).set(image.bytes);
+          url = URL.createObjectURL(new Blob([blobBytes], { type: image.mimeType }));
+        } catch (error) {
+          for (const item of liveWaiters) {
+            item.reject(error);
+          }
+          return;
+        }
+
+        const entry: ActiveObjectUrlEntry = {
+          cacheKey,
+          url,
+          mimeType: image.mimeType,
+          refCount: liveWaiters.length,
+          revoked: false,
+        };
+        if (session === playbackSessionIdentity() && urlSession === session && activeObjectUrls === sessionActiveMap) {
+          sessionActiveMap.set(cacheKey, entry);
+        }
+        for (const item of liveWaiters) {
+          item.resolve(createObjectUrlLease(entry, sessionActiveMap));
+        }
+      },
+      (error) => {
+        if (sessionPendingMap.get(cacheKey) === currentPending) {
+          sessionPendingMap.delete(cacheKey);
+        }
+        const liveWaiters = Array.from(currentPending.waiters);
+        currentPending.waiters.clear();
+        for (const item of liveWaiters) {
+          if (item.signal && item.onAbort) {
+            item.signal.removeEventListener("abort", item.onAbort);
+          }
+          item.reject(error);
+        }
+      },
+    );
+  });
+}

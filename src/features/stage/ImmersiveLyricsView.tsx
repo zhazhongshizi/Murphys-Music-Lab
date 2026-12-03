@@ -160,6 +160,7 @@ export interface ImmersiveLyricsViewProps {
   readonly onLyricMotionToggle: () => void;
   readonly gameModeActive: boolean;
   readonly windowActive: boolean;
+  readonly staticVisualRenderable?: boolean;
   readonly closing?: boolean;
   readonly queueOpen: boolean;
   readonly onOpenQueue: () => void;
@@ -175,6 +176,7 @@ export function ImmersiveLyricsView({
   onLyricMotionToggle,
   gameModeActive,
   windowActive,
+  staticVisualRenderable = windowActive,
   closing = false,
   queueOpen,
   onOpenQueue,
@@ -287,6 +289,7 @@ export function ImmersiveLyricsView({
         <CachedGlow
           kind={resolvedTone === "light" ? "immersive-light" : "immersive-dark"}
           paletteKey={`${glowPaletteKey}:${resolvedTone}`}
+          renderable={staticVisualRenderable}
           animate={glowAnimate}
           intensity={glowIntensity === "off" ? "subtle" : glowIntensity}
           primaryColor={palette.primary}
@@ -316,7 +319,7 @@ export function ImmersiveLyricsView({
               aria-label="点击封面返回播放舞台"
               onClick={onExit}
             >
-              <AlbumArtwork compact track={track} />
+              <AlbumArtwork compact track={track} renderable={staticVisualRenderable} />
             </button>
             <div className="immersive-lyrics__meta">
               <div className="immersive-lyrics__title-row">

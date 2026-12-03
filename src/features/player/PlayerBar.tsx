@@ -33,6 +33,7 @@ interface PlayerBarProps {
   accountKey?: string;
   authenticated?: boolean;
   variant?: PlayerBarVariant;
+  artworkRenderable?: boolean;
 }
 
 const MODE_LABELS: Record<PlaybackMode, string> = {
@@ -91,6 +92,7 @@ export function PlayerBar({
   accountKey,
   authenticated = true,
   variant = "dock",
+  artworkRenderable = true,
 }: PlayerBarProps) {
   const track = usePlayerSelector(getCurrentTrack);
   const mode = usePlayerSelector(selectMode);
@@ -131,11 +133,11 @@ export function PlayerBar({
               onClick={onOpenStage}
               type="button"
             >
-              <AlbumArtwork compact track={track} />
+              <AlbumArtwork compact track={track} renderable={artworkRenderable} />
             </button>
           </Tooltip>
         ) : (
-          <AlbumArtwork compact track={track} />
+          <AlbumArtwork compact track={track} renderable={artworkRenderable} />
         )}
         <div className="player-bar__track-meta">
           <div className="player-bar__title-row">

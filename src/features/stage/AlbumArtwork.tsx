@@ -1,6 +1,6 @@
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
-import { getCoverImage } from "../../backend/coverAdapter";
+import { acquireCoverObjectUrl, type CoverObjectUrlLease } from "../../backend/coverAdapter";
 
 export type ArtworkVariant = "fern" | "moon" | "tide" | "train" | "mist";
 
@@ -13,13 +13,15 @@ export interface ArtworkTrack {
   coverCacheKey?: string;
 }
 
-interface AlbumArtworkProps {
+export interface AlbumArtworkProps {
   track: ArtworkTrack;
   compact?: boolean;
+  renderable?: boolean;
 }
 
-export function AlbumArtwork({ track, compact = false }: AlbumArtworkProps) {
+export function AlbumArtwork({ track, compact = false, renderable = true }: AlbumArtworkProps) {
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const activeLeaseRef = useRef<{ cacheKey: string; lease: CoverObjectUrlLease } | null>(null);
   const artworkId = useId().replaceAll(":", "");
   const gradientId = `cover-wash-${artworkId}`;
   const grainId = `cover-grain-${artworkId}`;
@@ -31,32 +33,64 @@ export function AlbumArtwork({ track, compact = false }: AlbumArtworkProps) {
     mist: 88,
   }[track.artworkVariant];
 
+  const releaseActiveLease = () => {
+    const current = activeLeaseRef.current;
+    if (!current) return;
+    activeLeaseRef.current = null;
+    current.lease.release();
+  };
+
+  useEffect(() => () => {
+    releaseActiveLease();
+  }, []);
+
   useEffect(() => {
-    let active = true;
-    let objectUrl: string | undefined;
-    setCoverUrl(null);
-    if (!track.coverCacheKey) {
-      return () => { active = false; };
+    const cacheKey = track.coverCacheKey;
+    if (!cacheKey) {
+      releaseActiveLease();
+      setCoverUrl(null);
+      return;
     }
-    void getCoverImage(track.coverCacheKey).then(
-      (payload) => {
-        if (!active) return;
-        try {
-          const blobBytes = new ArrayBuffer(payload.bytes.byteLength);
-          new Uint8Array(blobBytes).set(payload.bytes);
-          objectUrl = URL.createObjectURL(new Blob([blobBytes], { type: payload.mimeType }));
-          setCoverUrl(objectUrl);
-        } catch {
-          setCoverUrl(null);
+
+    if (!renderable) {
+      if (activeLeaseRef.current?.cacheKey !== cacheKey) {
+        releaseActiveLease();
+        setCoverUrl(null);
+      }
+      return;
+    }
+
+    if (activeLeaseRef.current?.cacheKey === cacheKey) {
+      setCoverUrl(activeLeaseRef.current.lease.url);
+      return;
+    }
+
+    releaseActiveLease();
+    setCoverUrl(null);
+
+    let active = true;
+    const controller = new AbortController();
+    void acquireCoverObjectUrl(cacheKey, { signal: controller.signal }).then(
+      (lease) => {
+        if (!active || controller.signal.aborted) {
+          lease.release();
+          return;
         }
+        activeLeaseRef.current = { cacheKey, lease };
+        setCoverUrl(lease.url);
       },
-      () => { if (active) setCoverUrl(null); },
+      () => {
+        if (!active || controller.signal.aborted) return;
+        releaseActiveLease();
+        setCoverUrl(null);
+      },
     );
+
     return () => {
       active = false;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      controller.abort();
     };
-  }, [track.coverCacheKey]);
+  }, [track.coverCacheKey, renderable]);
 
   return (
     <div
@@ -68,7 +102,10 @@ export function AlbumArtwork({ track, compact = false }: AlbumArtworkProps) {
           key={coverUrl}
           alt={`${track.title}专辑封面`}
           className="album-artwork__image"
-          onError={() => setCoverUrl(null)}
+          onError={() => {
+            releaseActiveLease();
+            setCoverUrl(null);
+          }}
           src={coverUrl}
         />
       ) : (
