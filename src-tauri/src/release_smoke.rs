@@ -26,6 +26,7 @@ pub fn provider_acl_report(
         "provider_verify_write",
         "provider_likes",
         "media_cache_control",
+        "game_scheduling_control",
     ];
     for command in commands {
         if authority
@@ -140,12 +141,20 @@ fn provider_ipc_report(app: &tauri::AppHandle) -> Result<serde_json::Value, Stri
     if value["enabled"] != true || value["available"] != true || value["limitMib"] != 1024 {
         return Err("isolated installation media cache defaults mismatch".into());
     }
+    let status = invoke(app, "main", "game_scheduling_control", json!({"request":{"action":"status"}}), false)?;
+    let InvokeResponse::Ok(body) = status else { return Err("main scheduling status rejected".into()); };
+    let scheduling: Value = body.deserialize().map_err(|e| e.to_string())?;
+    if scheduling["enabled"] != false { return Err("isolated scheduling default mismatch".into()); }
     Ok(
         json!({"mainStatusProviders":3,"mainLoginReachedHandler":true,"trayDenied":true,"remoteDenied":true,"noQrOrNetworkRequested":true}),
     )
 }
 pub fn active() -> bool {
     std::env::args_os().any(|arg| arg == "--release-smoke")
+}
+#[cfg(windows)]
+pub fn interactive() -> bool {
+    active() && std::env::args_os().any(|arg| arg == "--interactive")
 }
 pub fn data_directory() -> Option<PathBuf> {
     Some(
@@ -500,7 +509,7 @@ fn schema11_round_trip(root: &std::path::Path) -> Result<serde_json::Value, Stri
     drop(shuffle);
     drop(persisted);
     let legacy = Connection::open(&database).map_err(|e| e.to_string())?;
-    legacy.execute_batch("ALTER TABLE queue_items DROP COLUMN video_json; ALTER TABLE playback_history DROP COLUMN video_json; DROP TABLE video_part_metadata; PRAGMA user_version=11; PRAGMA wal_checkpoint(TRUNCATE);").map_err(|e| e.to_string())?;
+    legacy.execute_batch("ALTER TABLE queue_items DROP COLUMN video_json; ALTER TABLE playback_history DROP COLUMN video_json; DROP TABLE video_part_metadata; DROP TABLE eco_qos; PRAGMA user_version=11; PRAGMA wal_checkpoint(TRUNCATE);").map_err(|e| e.to_string())?;
     drop(legacy);
     let original = std::fs::read(&database).map_err(|e| e.to_string())?;
     let original_sidecar = std::fs::read(&sidecar).map_err(|e| e.to_string())?;
@@ -511,7 +520,8 @@ fn schema11_round_trip(root: &std::path::Path) -> Result<serde_json::Value, Stri
     if migrated
         .schema_version()
         .map_err(|e| format!("schema: {e:?}"))?
-        != 12
+        != crate::persistence::LOCAL_SCHEMA_VERSION
+        || migrated.load_eco_qos() != Ok(false)
         || migrated.load_queue().map_err(|e| format!("queue: {e:?}"))? != tracks
         || serde_json::to_value(
             migrated
@@ -566,7 +576,7 @@ fn schema11_round_trip(root: &std::path::Path) -> Result<serde_json::Value, Stri
         return Err("synthetic legacy source changed".into());
     }
     Ok(
-        json!({"sourceSchema":11,"resultSchema":12,"queue":true,"history":true,"privateCollections":true,"legacyQqAndLocalIds":true,"queueSelection":true,"sidecar":true,"sourceUnchanged":true,"syntheticOnly":true}),
+        json!({"sourceSchema":11,"resultSchema":crate::persistence::LOCAL_SCHEMA_VERSION,"ecoQosDefaultOff":true,"queue":true,"history":true,"privateCollections":true,"legacyQqAndLocalIds":true,"queueSelection":true,"sidecar":true,"sourceUnchanged":true,"syntheticOnly":true}),
     )
 }
 #[cfg(windows)]

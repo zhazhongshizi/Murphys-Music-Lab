@@ -21,4 +21,5 @@ providers/node/fixtures/upstream/** -text
 providers/node/netease/upstream/** -text
 providers/node/bilibili/reference/** -text
 providers/node/*/licenses/** -text
+scripts/provider-notices-upstream/** -text
 licenses/provider-g/notices/** -text

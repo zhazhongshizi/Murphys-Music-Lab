@@ -1,3 +1,7 @@
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 pub mod auth;
 pub mod catalog;
 mod commands;
@@ -11,6 +15,8 @@ pub mod diagnostics;
 mod file_logging;
 #[cfg(windows)]
 mod global_shortcuts;
+#[cfg(windows)]
+mod game_scheduling;
 #[cfg(windows)]
 mod windows_app_identity;
 #[cfg(windows)]
@@ -170,6 +176,8 @@ struct AppState {
     #[cfg(windows)]
     smtc_artwork: Option<Arc<SmtcArtworkCoordinator>>,
     #[cfg(windows)]
+    game_scheduling: Option<Arc<game_scheduling::Scheduling>>,
+    #[cfg(windows)]
     smtc_dynamic_lyrics: Option<Arc<SmtcDynamicLyricsCoordinator>>,
     lyrics: Option<Arc<LyricService>>,
     queue: Option<Arc<QueueService>>,
@@ -204,6 +212,8 @@ impl AppState {
             updates: None,
             #[cfg(windows)]
             smtc_artwork: None,
+            #[cfg(windows)]
+            game_scheduling: None,
             #[cfg(windows)]
             smtc_dynamic_lyrics: None,
             lyrics: None,
@@ -284,6 +294,10 @@ impl AppState {
         if state.persistence.is_none() || state.queue.is_none() {
             file_logging::event("startup_storage_unavailable");
         }
+        let scheduling = Arc::new(game_scheduling::Scheduling::new(
+            app.clone(), state.persistence.as_ref().and_then(|db| db.load_eco_qos().ok()),
+        ));
+        state.game_scheduling = Some(scheduling.clone());
         if state.local_music.is_none() {
             file_logging::event("startup_local_music_unavailable");
         }
@@ -434,12 +448,17 @@ impl AppState {
         let artwork = match (&state.cover, &state.playback) {
             (Some(cover), Some(playback)) => {
                 let coordinator =
-                    SmtcArtworkCoordinator::new(cover.clone(), Arc::downgrade(playback));
+                    SmtcArtworkCoordinator::new(cover.clone(), Arc::downgrade(playback), scheduling.clone());
                 state.smtc_artwork = Some(coordinator.clone());
                 Some(coordinator)
             }
             _ => None,
         };
+        if artwork.is_none() {
+            if let Some(preference) = scheduling.active_preference() {
+                scheduling.report_artwork(preference, game_scheduling::TargetStatus::Limited);
+            }
+        }
         #[cfg(windows)]
         let dynamic_lyrics = state.playback.as_ref().map(|playback| {
             let coordinator =
@@ -1113,9 +1132,10 @@ pub fn run() {
         context.config_mut().identifier = format!(
             "dev.qqmusic.gui.isolated-smoke.p{}", std::process::id()
         );
-        for window in &mut context.config_mut().app.windows {
-            window.create = false;
-        }
+    }
+    #[cfg(windows)]
+    for window in &mut context.config_mut().app.windows {
+        window.create = false;
     }
     #[cfg(windows)]
     let shell_identity = windows_app_identity::AppIdentity::new(
@@ -1147,6 +1167,8 @@ pub fn run() {
                     file_logging::event("windows_app_identity_shortcut_failed");
                 }
                 app.manage(AppState::initialize(app.handle()));
+                let smoke_root = release_smoke::active().then(|| release_smoke::data_directory().ok_or("smoke directory unavailable")).transpose()?.map(|root| root.join("webview"));
+                game_scheduling::build_windows(app.handle(), smoke_root.as_deref(), release_smoke::active() && !release_smoke::interactive())?;
                 desktop::install_tray(app.handle())?;
                 if !release_smoke::active() {
                     global_shortcuts::install(app.handle())?;
@@ -1154,17 +1176,7 @@ pub fn run() {
                         file_logging::event("windows_taskbar_install_failed");
                     }
                 }
-                if release_smoke::active() {
-                    for config in &app.config().app.windows {
-                        tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
-                            .data_directory(
-                                release_smoke::data_directory()
-                                    .ok_or("smoke directory unavailable")?
-                                    .join("webview"),
-                            )
-                            .visible(false)
-                            .build()?;
-                    }
+                if release_smoke::active() && !release_smoke::interactive() {
                     release_smoke::schedule(
                         app.handle().clone(),
                         smoke_acl.unwrap_or_else(|| Err("compiled ACL check missing".into())),
@@ -1259,6 +1271,7 @@ pub fn run() {
             commands::playback::queue_play,
             commands::settings::settings_snapshot,
             commands::settings::media_cache_control,
+            commands::settings::game_scheduling_control,
             commands::updates::updates_control,
             commands::settings::settings_set_preferred_quality,
             commands::settings::settings_set_live_spectrum_enabled,
@@ -1275,6 +1288,8 @@ pub fn run() {
         .expect("failed to build Murphy’s Music Lab")
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                #[cfg(windows)]
+                game_scheduling::shutdown();
                 file_logging::event("app_exit");
             }
             #[cfg(windows)]

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { App } from "../../app/App";
-import { publishGameModeEnabled } from "../player/MediaCacheSettings";
+import { publishGameModeEnabled } from "../player/gameModeState";
 import * as playerStore from "../player/playerStore";
 import { computeWordSweep, MAX_INTERPOLATION_LEAD_MS, readInterpolatedPositionMs } from "./lyricClock";
 import { groupLyricWordsForLayout } from "./lyricTokenizer";

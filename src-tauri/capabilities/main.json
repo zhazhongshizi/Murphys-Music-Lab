@@ -99,6 +99,7 @@
     "allow-queue-play",
     "allow-settings-snapshot",
     "allow-media-cache-control",
+    "allow-game-scheduling-control",
     "allow-updates-control",
     "allow-settings-set-preferred-quality",
     "allow-settings-set-live-spectrum-enabled",

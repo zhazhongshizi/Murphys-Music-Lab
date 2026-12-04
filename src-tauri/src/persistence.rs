@@ -1,10 +1,11 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-pub const LOCAL_SCHEMA_VERSION: u32 = 12;
+pub const LOCAL_SCHEMA_VERSION: u32 = 13;
+const SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_QUEUE_ITEMS: usize = 1_000;
 const MAX_HISTORY_ITEMS: i64 = 5_000;
 const MAX_METADATA_CACHE_ITEMS: i64 = 2_000;
@@ -417,6 +418,7 @@ pub struct MetadataCacheEntry {
 
 pub struct PersistenceService {
     connection: Mutex<Connection>,
+    path: PathBuf,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -457,12 +459,37 @@ impl PersistenceService {
             .map_err(|_| PersistenceError::Unavailable)?;
         Ok(Self {
             connection: Mutex::new(connection),
+            path: path.to_path_buf(),
         })
     }
 
     pub fn schema_version(&self) -> Result<u32, PersistenceError> {
         let connection = self.connection()?;
         read_schema_version(&connection)
+    }
+
+    pub(crate) fn load_eco_qos(&self) -> Result<bool, PersistenceError> {
+        self.connection()?
+            .query_row("SELECT enabled FROM eco_qos WHERE singleton_id = 1", [], |row| row.get(0))
+            .optional()
+            .map(|setting| setting.unwrap_or(false))
+            .map_err(|_| PersistenceError::Unavailable)
+    }
+
+    pub(crate) fn save_eco_qos(&self, enabled: bool) -> Result<(), PersistenceError> {
+        // A locked writer must not hold the shared connection mutex. Window
+        // IPC can still read the committed settings snapshot through WAL.
+        let connection = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| PersistenceError::Unavailable)?;
+        configure_session(&connection)?;
+        connection
+            .execute(
+                "INSERT INTO eco_qos VALUES (1, ?1)
+                 ON CONFLICT(singleton_id) DO UPDATE SET enabled = excluded.enabled",
+                [enabled],
+            )
+            .map_err(|_| PersistenceError::Unavailable)?;
+        Ok(())
     }
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<(), PersistenceError> {
@@ -1208,8 +1235,15 @@ impl PersistenceService {
 }
 
 fn configure_connection(connection: &Connection) -> Result<(), PersistenceError> {
+    configure_session(connection)?;
     connection
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(|_| PersistenceError::Unavailable)
+}
+
+fn configure_session(connection: &Connection) -> Result<(), PersistenceError> {
+    connection
+        .busy_timeout(SQLITE_BUSY_TIMEOUT)
         .map_err(|_| PersistenceError::Unavailable)?;
     connection
         .execute_batch(
@@ -1217,8 +1251,7 @@ fn configure_connection(connection: &Connection) -> Result<(), PersistenceError>
              PRAGMA trusted_schema = OFF;
              PRAGMA secure_delete = ON;
              PRAGMA synchronous = FULL;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA journal_mode = WAL;",
+             PRAGMA temp_store = MEMORY;",
         )
         .map_err(|_| PersistenceError::Unavailable)
 }
@@ -1305,6 +1338,14 @@ fn migrate(connection: &mut Connection) -> Result<(), PersistenceError> {
                     .map_err(|_| PersistenceError::Unavailable)?;
             }
         }
+    }
+    if version < 13 {
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS eco_qos (
+                singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+            ) STRICT;",
+        ).map_err(|_| PersistenceError::Unavailable)?;
     }
     transaction
         .pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION)
@@ -1419,6 +1460,61 @@ mod tests {
         }
     }
 
+    #[test]
+    fn eco_qos_migrates_v12_and_survives_stale_playback_settings_writes() {
+        let db = TestDatabase::new();
+        let service = PersistenceService::open(&db.path).unwrap();
+        let mut settings = service.load_settings().unwrap();
+        settings.volume_basis_points = 4_200;
+        service.save_settings(&settings).unwrap();
+        service.connection().unwrap().execute_batch("DROP TABLE eco_qos; PRAGMA user_version = 12;").unwrap();
+        drop(service);
+
+        let service = PersistenceService::open(&db.path).unwrap();
+        assert_eq!(service.schema_version(), Ok(13));
+        assert_eq!(service.load_eco_qos(), Ok(false));
+        assert_eq!(service.load_settings().unwrap().volume_basis_points, 4_200);
+        service.save_eco_qos(true).unwrap();
+        settings.last_position_ms = 956;
+        service.save_settings(&settings).unwrap();
+        drop(service);
+
+        let reopened = PersistenceService::open(&db.path).unwrap();
+        assert_eq!(reopened.load_eco_qos(), Ok(true));
+        assert_eq!(reopened.load_settings().unwrap().last_position_ms, 956);
+        reopened.save_eco_qos(false).unwrap();
+        assert_eq!(reopened.load_eco_qos(), Ok(false));
+    }
+
+    #[test]
+    fn eco_qos_waiting_for_a_writer_leaves_shared_settings_reads_available() {
+        use std::{sync::{mpsc, Arc}, thread, time::Duration};
+
+        let db = TestDatabase::new();
+        let service = Arc::new(PersistenceService::open(&db.path).unwrap());
+        let blocker = Connection::open(&db.path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+
+        let writer = service.clone();
+        let (write_done, write_result) = mpsc::channel();
+        let worker = thread::spawn(move || write_done.send(writer.save_eco_qos(true)).unwrap());
+        assert!(matches!(write_result.recv_timeout(Duration::from_millis(150)), Err(mpsc::RecvTimeoutError::Timeout)));
+
+        let reader = service.clone();
+        let (read_done, read_result) = mpsc::channel();
+        let read_thread = thread::spawn(move || {
+            read_done.send(reader.load_settings().is_ok() && reader.load_eco_qos() == Ok(false)).unwrap();
+        });
+        let read_during_lock = read_result.recv_timeout(Duration::from_secs(1));
+        blocker.execute_batch("ROLLBACK;").unwrap();
+        worker.join().unwrap();
+        read_thread.join().unwrap();
+
+        assert_eq!(read_during_lock, Ok(true));
+        assert_eq!(write_result.recv().unwrap(), Ok(()));
+        assert_eq!(service.load_eco_qos(), Ok(true));
+    }
+
     fn track(id: &str) -> PersistedTrack {
         PersistedTrack {
             video: None,
@@ -1509,7 +1605,7 @@ mod tests {
         drop(service);
 
         let service = PersistenceService::open(&database.path).unwrap();
-        assert_eq!(service.schema_version(), Ok(12));
+        assert_eq!(service.schema_version(), Ok(LOCAL_SCHEMA_VERSION));
         let indexed = plan(&service);
         assert!(indexed.contains("SEARCH listening_daily") && indexed.contains("listening_daily_day"));
         service.record_listening("track", "Track", "Artist", 3000, true, day * DAY).unwrap();

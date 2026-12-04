@@ -1,4 +1,9 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Tauri embeds this resource in the application binaries. The unit
+        // test harness links it explicitly for Common Controls v6 as well.
+        println!("cargo:rustc-link-search=native={}", std::env::var("OUT_DIR").expect("Cargo output directory"));
+    }
     println!("cargo:rerun-if-changed=icons/icon.ico");
 
     let attributes = tauri_build::Attributes::new()
@@ -82,6 +87,7 @@ fn main() {
             "queue_play",
             "settings_snapshot",
             "media_cache_control",
+            "game_scheduling_control",
             "updates_control",
             "settings_set_preferred_quality",
             "settings_set_live_spectrum_enabled",

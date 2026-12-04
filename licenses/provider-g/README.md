@@ -6,7 +6,7 @@ Stage G Node runtime/providers (all npm runtime dependencies), changed Rust depe
 
 Retain this directory and THIRD_PARTY_NOTICES.md when redistributing the portable package. All notice files are copied byte-for-byte from installed/locked upstream resources. No reference/probe executable is supplied here.
 
-Entries: 110. Missing/mismatched notice texts: 0.
+Entries: 112. Missing/mismatched notice texts: 0.
 
 | Kind | Name | Version / commit | License |
 | --- | --- | --- | --- |
@@ -115,8 +115,10 @@ Entries: 110. Missing/mismatched notice texts: 0.
 | runtime | CPython | 3.13.15 | PSF-2.0 AND embedded third-party notices |
 | runtime | Node.js | 24.22.2 | MIT AND bundled third-party licenses (see complete Node LICENSE) |
 | rust-change | futures-util | 0.3.32 | MIT OR Apache-2.0 |
+| rust-change | image | 0.25.10 | MIT OR Apache-2.0 |
 | rust-change | regex | 1.13.0 | MIT OR Apache-2.0 |
 | rust-change | reqwest | 0.12.28 | MIT OR Apache-2.0 |
+| rust-change | webview2-com | 0.38.2 | MIT |
 | rust-change | windows | 0.61.3 | MIT OR Apache-2.0 |
 | vendored-frontend | LBEILC/RhineLabUI | 3f4b9c9e8fdc9c6aa689e8c0b2faa5c53df93826 | MIT |
 | vendored-source | NeteaseCloudMusicApiEnhanced/api-enhanced | 4.41.1 | MIT |

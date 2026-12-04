@@ -63,7 +63,7 @@ vi.mock("../../backend/windowAdapter", async () => {
 import { App } from "../../app/App";
 import { beginPlaybackSession } from "../../backend/playbackTransport";
 import type { PlaybackSessionSnapshot } from "../../contracts/queue";
-import { publishGameModeEnabled } from "../player/MediaCacheSettings";
+import { publishGameModeEnabled } from "../player/gameModeState";
 import { playerActions, resetPlayerFixture } from "../player/playerStore";
 import { CORE_SIZE, FIELD_HEIGHT, FIELD_WIDTH } from "./CachedGlow";
 import {

@@ -32,7 +32,7 @@ import {
   getGameModeEnabledSnapshot,
   hydrateGameModeStatus,
   subscribeGameModeEnabled,
-} from "../features/player/MediaCacheSettings";
+} from "../features/player/gameModeState";
 import { SpectrumBridge } from "../features/spectrum/SpectrumBridge";
 import {
   getCurrentTrack,

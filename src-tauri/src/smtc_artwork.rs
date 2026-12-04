@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{cover::CoverService, playback::PlaybackController, player::SmtcArtwork};
+#[cfg(windows)]
+use crate::game_scheduling::{ArtworkPolicy, Preference, Scheduling, TargetStatus};
 
 const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHE_FILES: usize = 32;
@@ -239,6 +241,8 @@ struct ArtworkRequest {
 
 #[derive(Default)]
 struct CoordinatorState {
+    #[cfg(windows)]
+    eco_qos: Option<Preference>,
     pending: Option<ArtworkRequest>,
     epoch: u64,
     stopped: bool,
@@ -278,39 +282,50 @@ pub(crate) struct SmtcArtworkCoordinator {
     playback: Weak<PlaybackController>,
     cache: Arc<SmtcArtworkFileCache>,
     worker: Option<JoinHandle<()>>,
+    #[cfg(windows)]
+    scheduling: Arc<Scheduling>,
 }
 
 impl SmtcArtworkCoordinator {
-    pub(crate) fn new(cover: Arc<CoverService>, playback: Weak<PlaybackController>) -> Arc<Self> {
+    #[cfg(windows)]
+    pub(crate) fn new(cover: Arc<CoverService>, playback: Weak<PlaybackController>, scheduling: Arc<Scheduling>) -> Arc<Self> {
         let cache = SmtcArtworkFileCache::from_current_exe()
             .ok()
             .map(Arc::new)
             .unwrap_or_else(|| Arc::new(SmtcArtworkFileCache::disabled()));
-        Self::with_cache(cover, playback, cache)
-    }
-
-    pub(crate) fn with_cache(
-        cover: Arc<CoverService>,
-        playback: Weak<PlaybackController>,
-        cache: Arc<SmtcArtworkFileCache>,
-    ) -> Arc<Self> {
+        let preference = scheduling.active_preference();
         let shared = Arc::new(SharedState {
-            state: Mutex::new(CoordinatorState::default()),
+            state: Mutex::new(CoordinatorState { eco_qos: preference, ..Default::default() }),
             wake: Condvar::new(),
         });
         let worker_shared = Arc::clone(&shared);
         let worker_playback = playback.clone();
         let worker_cache = cache.clone();
+        let worker_scheduling = scheduling.clone();
         let worker = thread::Builder::new()
             .name("qqmusic-smtc-artwork".to_owned())
-            .spawn(move || artwork_loop(worker_shared, cover, worker_playback, worker_cache))
+            .spawn(move || artwork_loop(worker_shared, cover, worker_playback, worker_cache, worker_scheduling))
             .ok();
+        if worker.is_none() {
+            if let Some(preference) = preference { scheduling.report_artwork(preference, TargetStatus::Limited); }
+        }
         Arc::new(Self {
             shared,
             playback,
             cache,
             worker,
+            scheduling,
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_eco_qos(&self, preference: Preference) {
+        if self.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+            self.scheduling.report_artwork(preference, TargetStatus::Limited);
+            return;
+        }
+        self.shared.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).eco_qos = Some(preference);
+        self.shared.wake.notify_one();
     }
 
     pub(crate) fn clear(&self) {
@@ -379,19 +394,22 @@ impl Drop for SmtcArtworkCoordinator {
     }
 }
 
+#[cfg(windows)]
 fn artwork_loop(
     shared: Arc<SharedState>,
     cover: Arc<CoverService>,
     playback: Weak<PlaybackController>,
     cache: Arc<SmtcArtworkFileCache>,
+    scheduling: Arc<Scheduling>,
 ) {
+    let mut policy = ArtworkPolicy::default();
     loop {
         let request = {
             let mut state = shared
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while state.pending.is_none() && !state.stopped {
+            while state.pending.is_none() && state.eco_qos.is_none() && !state.stopped {
                 state = shared
                     .wake
                     .wait(state)
@@ -399,6 +417,14 @@ fn artwork_loop(
             }
             if state.stopped {
                 return;
+            }
+            if let Some(preference) = state.eco_qos.take() {
+                // Apply on this thread before taking the next cover request.
+                // An in-flight request can finish under the previous policy.
+                if preference == scheduling.preference() {
+                    let status = policy.apply(preference);
+                    scheduling.report_artwork(preference, status);
+                }
             }
             state.pending.take()
         };

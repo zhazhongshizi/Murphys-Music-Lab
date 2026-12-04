@@ -16,6 +16,7 @@ import { LoggingSettings } from "../features/player/LoggingSettings";
 import { ShortcutSettings } from "../features/player/ShortcutSettings";
 import UpdateSettings from "../features/player/UpdateSettings";
 import MediaCacheSettings from "../features/player/MediaCacheSettings";
+import GameModeSettings from "../features/player/GameModeSettings";
 import { QueueDrawer } from "../features/player/QueueDrawer";
 import { ListeningStage } from "../features/stage/ListeningStage";
 import { ImmersiveLyricsView } from "../features/stage/ImmersiveLyricsView";
@@ -267,6 +268,7 @@ function StageSettings({
         <LoggingSettings />
         <UpdateSettings />
         <MediaCacheSettings />
+        <GameModeSettings />
         <div className="fixture-menu__divider" role="separator" />
         <span className="section-label" role="presentation">歌词动效</span>
         <button

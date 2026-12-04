@@ -82,6 +82,64 @@ pub(crate) async fn media_cache_control(
     status.map_err(|_| "media_cache_settings_failed")
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum GameSchedulingRequest {
+    Status,
+    Set { enabled: bool },
+}
+
+#[tauri::command]
+pub(crate) async fn game_scheduling_control(
+    app: tauri::AppHandle,
+    request: GameSchedulingRequest,
+) -> Result<serde_json::Value, &'static str> {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, request);
+        Ok(serde_json::json!({"version":0,"enabled":false,"supported":false,"renderer":"unsupported","artwork":"unsupported"}))
+    }
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        let state = app.state::<AppState>();
+        let scheduling = state.game_scheduling.clone().ok_or("eco_qos_unavailable")?;
+        let status = scheduling.status()?;
+        let GameSchedulingRequest::Set { enabled } = request else {
+            return serde_json::to_value(status).map_err(|_| "eco_qos_unavailable");
+        };
+        if !status.supported {
+            return Err("eco_qos_unsupported");
+        }
+        let persistence = state.persistence.clone().ok_or("eco_qos_storage_unavailable")?;
+        let artwork = state.smtc_artwork.clone();
+        // Finish a committed change even if the initiating IPC caller goes away.
+        tauri::async_runtime::spawn(async move {
+            // Advance the queue after both saving and STA application. This
+            // preserves save order even across the two execution contexts.
+            let _save = scheduling.save_queue.lock().await;
+            tauri::async_runtime::spawn_blocking(move || persistence.save_eco_qos(enabled))
+                .await.map_err(|_| "eco_qos_save_failed")?
+                .map_err(|_| "eco_qos_save_failed")?;
+
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let scheduling = scheduling.clone();
+            app.run_on_main_thread(move || {
+                let preference = scheduling.set_saved(enabled);
+                if let Some(artwork) = artwork {
+                    artwork.set_eco_qos(preference);
+                } else {
+                    scheduling.report_artwork(preference, crate::game_scheduling::TargetStatus::Limited);
+                }
+                crate::game_scheduling::sync_renderer(&scheduling, preference);
+                let _ = send.send(scheduling.status());
+            }).map_err(|_| "eco_qos_unavailable")?;
+            let status = receive.await.map_err(|_| "eco_qos_unavailable")??;
+            serde_json::to_value(status).map_err(|_| "eco_qos_unavailable")
+        }).await.map_err(|_| "eco_qos_unavailable")?
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn settings_set_preferred_quality(
     preferred_quality: String,

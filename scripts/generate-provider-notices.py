@@ -24,6 +24,11 @@ from packaging.requirements import Requirement
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "07f53de64f1150508f1ee270dd3d03311b9c2437"
 NOTICE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)(?:[._-].*)?$", re.I)
+RUST_UPSTREAM_LICENSES = {
+    # The crate archive excludes the repository's top-level license.
+    # Source: https://github.com/wravery/webview2-rs/blob/b74dc5e2b394044bea5191052868ce7a106c202c/LICENSE
+    ("webview2-com", "0.38.2"): "scripts/provider-notices-upstream/webview2-com-0.38.2/LICENSE",
+}
 
 
 def digest(path: Path) -> str:
@@ -202,13 +207,18 @@ class Inventory:
                 raise ValueError(f"Rust source missing/ambiguous: {name}")
             directory = sources[0]
             actual = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))["package"]
+            notice_paths = package_notices(directory)
+            upstream_license = RUST_UPSTREAM_LICENSES.get((name, item["version"]))
+            if upstream_license:
+                self.input(upstream_license)
+                notice_paths.append(ROOT / upstream_license)
             self.entries.append({
                 "kind": "rust-change", "name": name, "version": item["version"],
                 "source": actual.get("repository", item["source"]), "integrity": f"sha256-{item['checksum']}",
                 "license": actual["license"],
                 "features": spec.get("features", []) if isinstance(spec, dict) else [],
                 "previousSpecification": old_dependencies.get(name),
-                "notices": self.notices(f"rust-{name}-{item['version']}", package_notices(directory)),
+                "notices": self.notices(f"rust-{name}-{item['version']}", notice_paths),
                 "retention": "Retain full supplied license/notice texts; alternative licenses remain available as stated upstream.",
             })
 

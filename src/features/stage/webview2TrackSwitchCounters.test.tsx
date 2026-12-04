@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { beginPlaybackSession } from "../../backend/playbackTransport";
 import type { PlaybackSessionSnapshot } from "../../contracts/queue";
-import { publishGameModeEnabled } from "../player/MediaCacheSettings";
+import { publishGameModeEnabled } from "../player/gameModeState";
 import { playerActions, resetPlayerFixture } from "../player/playerStore";
 import type { Track } from "../player/fixtures";
 import { AlbumArtwork } from "./AlbumArtwork";

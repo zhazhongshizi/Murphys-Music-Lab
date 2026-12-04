@@ -12,6 +12,7 @@ import { MvFallbackSetting } from "../player/MvPlaybackSettings";
 import { SmartShuffleToggle } from "../player/SmartShuffleToggle";
 import UpdateSettings from "../player/UpdateSettings";
 import MediaCacheSettings from "../player/MediaCacheSettings";
+import GameModeSettings from "../player/GameModeSettings";
 import { ShortcutSettings } from "../player/ShortcutSettings";
 
 import { isPlaybackQuality, PLAYBACK_QUALITY_OPTIONS } from "../../contracts/settings";
@@ -245,6 +246,7 @@ export function RhineSettingsPanel({
           </div>
           <UpdateSettings presentation="rhine" />
           <MediaCacheSettings presentation="rhine" />
+          <GameModeSettings presentation="rhine" />
         </section>}
       </div>
     </div>
