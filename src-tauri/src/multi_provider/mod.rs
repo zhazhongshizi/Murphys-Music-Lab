@@ -17,6 +17,28 @@ pub mod writes;
 
 use serde::{Deserialize, Serialize};
 
+/// Scoped to one startup. Both registrations require the same verified runtime.
+pub(crate) struct VerifiedNode<'a>(&'a std::path::Path);
+
+impl<'a> VerifiedNode<'a> {
+    pub(crate) fn verify(path: &'a std::path::Path) -> Result<Self, protocol::Error> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).map_err(|_| protocol::Error::Unavailable)?;
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 128 * 1024];
+        loop {
+            let n = file.read(&mut buffer).map_err(|_| protocol::Error::Unavailable)?;
+            if n == 0 { break; }
+            hash.update(&buffer[..n]);
+        }
+        if format!("{:x}", hash.finalize()) != "1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9" {
+            return Err(protocol::Error::Unavailable);
+        }
+        Ok(Self(path))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProviderId {

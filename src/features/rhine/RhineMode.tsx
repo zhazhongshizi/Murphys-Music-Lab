@@ -36,6 +36,8 @@ import { ArtistNavigationContext, ArtistNavigationContent, useArtistNavigation }
 import { SongArtistLinks } from "../artist/SongArtistLinks";
 import { SourceNavigation, useDesktopProviders } from "../providers/DesktopProviders";
 import { ProviderWorkspace, type RhineProviderSceneState } from "../providers/ProviderWorkspace";
+import { MaterialLayer } from "../appearance/MaterialLayer";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
 const LocalMusicLibrary = lazy(() => import("../library/LocalMusicLibrary"));
 const LocalMusicArchive = lazy(() => import("./LocalMusicArchive"));
 const HistoryArchive = lazy(() => import("./HistoryArchive"));
@@ -55,6 +57,7 @@ const seekLyricLine = (atMs: number) => {
 };
 
 function Lyrics() {
+  const appearance = useAppearanceContext();
   const track = usePlayerSelector(getCurrentTrack);
   const lyricsStatus = usePlayerSelector((s) => s.lyricsStatus);
   const activeIndex = usePlayerSelector((s) => activeLyricIndexAt(s.positionMs, getCurrentTrack(s)?.lyrics ?? []));
@@ -62,6 +65,13 @@ function Lyrics() {
   const emptyMessage = track?.id.startsWith("bilibili:") && lyricsStatus === "error"
     ? "字幕加载失败"
     : undefined;
+  const customMode = Boolean(
+    appearance && (
+      appearance.resolved.themeActive ||
+      appearance.committed.lyricSource !== "theme" ||
+      appearance.committed.stageStroke !== "existing"
+    ),
+  );
   return (
     <ScrollingLyrics
       lyrics={track?.lyrics ?? []}
@@ -71,6 +81,13 @@ function Lyrics() {
       lyricsStatus={lyricsStatus}
       emptyMessage={emptyMessage}
       onSeek={seekLyricLine}
+      stroke={appearance?.committed.stageStroke ?? "existing"}
+      staticOnly={customMode}
+      wordMotionEnabled={!customMode}
+      customPaletteActive={Boolean(appearance && (appearance.resolved.themeActive || appearance.committed.lyricSource !== "theme"))}
+      customStyle={appearance?.resolved.rhineLyricStyle}
+      lyricFontStyle={appearance?.lyricFontStyle}
+      lyricFontKey={appearance?.lyricFontKey}
     />
   );
 }
@@ -176,10 +193,27 @@ function PlaylistDetail({ playlist, onBack, onPlayback, allowRemoval, accountKey
   </RhinePlaylistDocument>;
 }
 
-export default function RhineMode({ auth, authRecovering, active, onExit, onAccount }: {
-  auth: AuthSnapshot; authRecovering: boolean; active: boolean; onExit: () => void; onAccount: () => void;
+export default function RhineMode({
+  auth,
+  authRecovering,
+  active,
+  colorLabOpen = false,
+  colorLabFocusToken = 0,
+  onOpenColorLab,
+  onExit,
+  onAccount,
+}: {
+  auth: AuthSnapshot;
+  authRecovering: boolean;
+  active: boolean;
+  colorLabOpen?: boolean;
+  colorLabFocusToken?: number;
+  onOpenColorLab?: () => void;
+  onExit: () => void;
+  onAccount: () => void;
 }) {
   const artistNavigation = useArtistNavigation();
+  const appearance = useAppearanceContext();
   const { source, selectSource } = useDesktopProviders();
   const providerSource = source === "netease" || source === "bilibili";
   const workspace = useRef<HTMLElement>(null);
@@ -332,7 +366,7 @@ export default function RhineMode({ auth, authRecovering, active, onExit, onAcco
   const navigation = settingsOpen ? "settings" : localPage ?? (search ? "search" : kind);
   const showSourceNavigation = !deck && !lyrics && !settingsOpen && !artistNavigation.artist && !localPage && !discoveryClosing;
   const isLocalDetailPage = localPage === "memories" || localPage === "collection" || localPage === "statistics";
-  return <ArtistNavigationContext.Provider value={artist => { setSettingsOpen(false); setQueue(false); artistNavigation.openArtist(artist); }}><div className="rhine-mode" data-renderer={settings.renderer} data-local-page={isLocalDetailPage ? "true" : undefined}>
+  return <ArtistNavigationContext.Provider value={artist => { setSettingsOpen(false); setQueue(false); artistNavigation.openArtist(artist); }}><div className="rhine-mode" aria-hidden={colorLabOpen ? "true" : undefined} inert={colorLabOpen || undefined} data-renderer={settings.renderer} data-local-page={isLocalDetailPage ? "true" : undefined} style={appearance?.resolved.rhineStyle}>
     {booting && <RhineBoot active={active} onComplete={() => setBooting(false)} />}
     <header className="rhine-header" data-tauri-drag-region inert={booting}>
       <div className="rhine-brand"><strong title={APP_NAME}>{APP_SHORT_NAME}</strong><span>MUSIC ARCHIVE / 音乐档案</span></div>
@@ -354,6 +388,12 @@ export default function RhineMode({ auth, authRecovering, active, onExit, onAcco
     </header>
     {showSourceNavigation && <SourceNavigation variant="rhine" onAccount={onAccount} onSelect={id => { cancelPageTransition(); artistNavigation.closeArtist(false); closeSettings(); setDeck(false); setQueue(false); setLyrics(false); if (id === "local") setSearch(false); setProviderSelected(0); setProviderScene({ titles: [], selected: 0, detail: false, searchMode: false }); setDiscoveryClosing(false); setLocalPage(id === "local" ? "local" : null); }} />}
     <ArchivePageTransitionContext.Provider value={pageTransition}><main ref={workspace} className="rhine-workspace" inert={booting || !!pageTransition} data-page-transition={pageTransition?.phase} data-detail={stageDetail} data-deck={deck} data-search={stageSearch && !deck} data-settings={settingsOpen} data-artist={!!artistNavigation.artist} data-local-page={isLocalDetailPage ? "true" : undefined}>
+      <MaterialLayer
+        materialId={appearance?.resolved.materialId ?? null}
+        opacity={appearance?.resolved.materialOpacityRhine ?? 0}
+        tone="light"
+        scene="rhine"
+      />
       <ArtistNavigationContent rhine artist={artistNavigation.artist} onBack={artistNavigation.closeArtist}>
       <div className="rhine-shared-stage" hidden={!!localPage && localPage !== "discover"}>
       {<ArchiveCanvas discovery={discoveryScene} onDiscoveryFrame={receiveDiscoveryFrame} renderer={settings.renderer} frameLimit={settings.frameLimit} spatialUpscaling={settings.spatialUpscaling} booting={booting} key={`${source}:${kind}:${page}:${accountId}`} count={Math.max(1, stageTitles.length)} titles={stageTitles} quality={settings.quality} superPerformance={settings.superPerformance} disableCassetteMotionWhilePlaying={settings.disableCassetteMotionWhilePlaying} reduceCassetteMotionWhilePlaying={settings.reduceCassetteMotionWhilePlaying} selected={stageSelected} detail={stageDetail} deck={deck} queueOpen={queue} playing={playing} track={currentTrack} trackIndex={trackIndex} queueLength={queueLength} active={active && !booting && !settingsOpen && !artistNavigation.artist && (!stageSearch || deck) && (!localPage || localPage === "discover")} onSelect={index => { if (providerSource) { if (!localPage && !discoveryClosing && !stageSearch && !stageDetail && !lyrics && !deck) setProviderSelected(index); } else if (!localPage && !discoveryClosing && !search && !detail && !lyrics && !deck) setSelected(index); }} onOpen={index => { if (providerSource) { if (!localPage && !discoveryClosing && !stageSearch && !stageDetail && !lyrics && !deck && stageTitles[index]) { setProviderSelected(index); setProviderOpenTrigger(t => t + 1); } } else if (!localPage && !discoveryClosing && !search && !detail && !lyrics && !deck && items[index]) { setSelected(index); setDetail(true); } }} onPlaybackCassetteOpen={() => { setLyrics(false); setQueue(true); }} />}
@@ -394,6 +434,9 @@ export default function RhineMode({ auth, authRecovering, active, onExit, onAcco
       {lyrics && <section className="rhine-document rhine-lyrics" aria-label="当前歌词"><button onClick={() => setLyrics(false)}><Icon name="back" size={16} />返回磁带机</button><Lyrics /></section>}
       <QueueDrawer open={queue} onClose={() => setQueue(false)} presentation="rhine-detail" />
       {settingsOpen && <RhineSettingsPanel settings={settings}
+        colorLabOpen={colorLabOpen}
+        colorLabFocusToken={colorLabFocusToken}
+        onOpenColorLab={onOpenColorLab}
         onRendererChange={renderer => setSettings(current => ({ ...current, renderer }))}
         onSpatialUpscalingChange={spatialUpscaling => setSettings(current => ({ ...current, spatialUpscaling }))}
         onFrameLimitChange={frameLimit => setSettings(current => ({ ...current, frameLimit }))}

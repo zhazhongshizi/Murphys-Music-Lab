@@ -205,6 +205,14 @@ export async function authStatus(): Promise<AuthSnapshot> {
   return result;
 }
 
+// The signal has no account data. Read the current host projection so a queued
+// notification from an old child can never restore its account in the UI.
+export async function listenAuthChanges(callback: () => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("qq_auth_changed", callback);
+}
+
 let recoveryPromise: Promise<AuthSnapshot> | undefined;
 
 export function authRecover(): Promise<AuthSnapshot> {

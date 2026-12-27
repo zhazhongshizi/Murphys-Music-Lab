@@ -1,3 +1,4 @@
+import { RequestScheduler } from '../shared/scheduler.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { qrKey, qrImage, qrState } from './qr.ts';
@@ -54,7 +55,7 @@ function canonicalParams(method,p={}) {
   return Object.keys(norm).sort().map(k=>[k,norm[k]]);
 }
 export class NeteaseProvider {
-  constructor(transport=new Transport()) {this.transport=transport;this.account=null;this.session=null;this.blocked=null;this.epoch=0;this.inflight=new Map();this.tail=Promise.resolve();}
+  constructor(transport=new Transport()) {this.transport=transport;this.account=null;this.session=null;this.blocked=null;this.epoch=0;this.inflight=new Map();this.scheduler = new RequestScheduler();}
   async accountInfo() {
     const b=ok(await this.transport.call('login_status'));const d=b.data??b;
     if(!d.account||!d.profile)fail('credential_invalid');
@@ -73,9 +74,8 @@ export class NeteaseProvider {
     if(method==='auth.logout')this.epoch++;
     const epoch=this.epoch,account=this.account?.id;
     if(method==='library.verify'&&p.method==='library.setLiked'&&!this.account)fail('authentication_required');
-    const job=this.tail.then(()=>method.startsWith('library.')&&constants.methods[method].semantics==='neverReplay'
+    const job=this.scheduler.enqueue(method, readonly, ()=>method.startsWith('library.')&&constants.methods[method].semantics==='neverReplay'
       ?this.write(method,p,epoch,account):method==='library.verify'?this.write(p.method,p.params,epoch,account,true):this.dispatch(method,p));
-    this.tail=job.catch(()=>{});
     if(key){this.inflight.set(key,job);job.then(()=>this.inflight.delete(key),()=>this.inflight.delete(key));}
     return job;
   }
@@ -107,6 +107,7 @@ export class NeteaseProvider {
       const hadAccount=Boolean(this.account);
       let upstreamRevoked=false;
       if(hadAccount){try{await this.transport.call('logout');upstreamRevoked=true;}catch{}}
+      this.scheduler.page = null;
       this.transport.reset();this.account=null;this.session=null;this.blocked=null;this.epoch++;
       return {upstreamRevoked};
     }
@@ -140,9 +141,22 @@ export class NeteaseProvider {
       return pageResult(list.slice(offset,offset+pageSize+1),null);
     }
     if(method==='library.likes'||method==='library.tracks') {
-      const playlist=method==='library.likes'?await this.likedPlaylist():ok(await this.transport.call('playlist_detail',{id:p.containerId}),'playlist').playlist;
-      const raw=playlist?.trackIds?.map(t=>t.id);
-      if(!Array.isArray(raw))fail('upstream_schema_changed');
+      // Reuse only consecutive pages. Refreshes and playback fetch fresh metadata.
+      const key = JSON.stringify([this.epoch, this.account.id, this.readRevision, method, p.containerId, pageSize]);
+      const prior = this.scheduler.page;
+      const now = Date.now();
+      let raw;
+      if (page > 1 && prior?.key === key && prior.next === page && now < prior.expires) {
+        raw = prior.items;
+      } else {
+        this.scheduler.page = null;
+        const playlist=method==='library.likes'?await this.likedPlaylist():ok(await this.transport.call('playlist_detail',{id:p.containerId}),'playlist').playlist;
+        raw=playlist?.trackIds?.map(t=>t.id);
+        if(!Array.isArray(raw))fail('upstream_schema_changed');
+      }
+      this.scheduler.page = page * pageSize < raw.length
+        ? { key, items: raw, next: page + 1, expires: prior?.items === raw ? prior.expires : now + 15000 }
+        : null;
       const ids=raw.slice(offset,offset+pageSize).map(id);
       return pageResult(ids.length?await this.details(ids):[],raw.length);
     }
@@ -224,6 +238,7 @@ export class NeteaseProvider {
     return b.subscribed;
   }
   async write(method,p,epoch,account,verifyOnly=false) {
+    this.scheduler.page = null;
     const ctx=writeContext(this,epoch,account,fail);ctx.check();
     if(this.blocked)throw this.blocked;
     if((await this.accountInfo()).id!==account)fail('credential_invalid');ctx.check();

@@ -1,3 +1,9 @@
+mod checkpoint;
+mod eviction;
+use checkpoint::restore_index;
+#[cfg(test)]
+use checkpoint::INDEX_FILE;
+
 use std::{
     collections::{BTreeSet, HashMap},
     fs::{self, OpenOptions},
@@ -135,6 +141,9 @@ impl MediaCache {
             preferences.game_mode_limit_kb_per_sec = default_game_mode_limit();
         }
         budget.set_rate(preferences.game_rate());
+        // Consume a clean-shutdown checkpoint before publishing the installation
+        // marker changes the directory timestamp. A crash leaves no valid checkpoint.
+        let restored = restore_index(&root);
         let salt_path = root.join("installation");
         let salt = fs::create_dir_all(&root).ok().and_then(|_| {
             if fs::symlink_metadata(&root).ok()?.file_type().is_symlink() {
@@ -159,9 +168,14 @@ impl MediaCache {
             preferences,
         };
         if index.available {
-            if let Ok(entries) = fs::read_dir(&root) {
+            if let Some((entries, lru, used)) = restored {
+                index.entries = entries;
+                index.lru = lru;
+                index.used = used;
+            } else if let Ok(entries) = fs::read_dir(&root) {
+                let mut recency = Vec::new();
                 for entry in entries.flatten() {
-                    let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    let Ok(name) = entry.file_name().into_string() else {
                         continue;
                     };
                     if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -180,10 +194,12 @@ impl MediaCache {
                         let allocation = allocation(metadata.len());
                         index.used += allocation;
                         let used = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                        index.lru.insert((used, name.clone()));
+                        recency.push((used, name.clone()));
                         index.entries.insert(name, Entry { allocation, used });
                     }
                 }
+                // Build the sorted index in bulk after directory enumeration.
+                index.lru = recency.into_iter().collect();
             }
         }
         let salt = salt.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -315,6 +331,11 @@ impl MediaCache {
         self.index.lock().unwrap().epoch
     }
 
+    pub(crate) fn contains(&self, key: &str, offset: u64) -> bool {
+        let name = block_name(key, offset);
+        self.index.lock().unwrap().entries.contains_key(&name)
+    }
+
     pub fn read(&self, key: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
         let name = block_name(key, offset);
         let path = self.root.join(&name);
@@ -332,10 +353,13 @@ impl MediaCache {
             .is_some_and(|m| m.is_file())
         {
             fs::File::open(&path).ok().and_then(|file| {
-                let mut data = Vec::new();
+                let mut data = Vec::with_capacity(len + 33);
                 file.take((len + 33) as u64).read_to_end(&mut data).ok()?;
-                (data.len() == len + 32 && Sha256::digest(&data[32..])[..] == data[..32])
-                    .then_some(data)
+                if data.len() != len + 32 || Sha256::digest(&data[32..])[..] != data[..32] {
+                    return None;
+                }
+                data.drain(..32);
+                Some(data)
             })
         } else {
             None
@@ -360,7 +384,7 @@ impl MediaCache {
                     index.lru.insert((used, name.clone()));
                     index.entries.insert(name, Entry { used, ..entry });
                 }
-                Some(data[32..].to_vec())
+                Some(data)
             } else {
                 if index
                     .entries
@@ -452,48 +476,11 @@ impl MediaCache {
         }
     }
 
-    fn can_write(index: &Index, name: &str, epoch: u64, background: bool) -> bool {
-        index.available && index.epoch == epoch && index.preferences.enabled
-            && (!background || index.preferences.preload_enabled)
-            && !index.entries.contains_key(name)
-    }
-
-    fn can_admit(index: &Index, allocation: u64, replaced: u64, background: bool) -> bool {
-        let live = if background { index.used } else { 0 };
-        index.fits(live + index.pending_bytes - replaced + allocation)
-    }
-
-    fn make_room(&self, index: &mut Index, additional: u64, replaced: u64) -> bool {
-        let after = index.pending_bytes - replaced + additional;
-        if index.fits(index.used + after) {
-            return true;
-        }
-        while let Some((_, name)) = index.lru.first().cloned() {
-            let before = index.used;
-            self.remove(index, &name);
-            if index.used == before {
-                return false;
-            }
-            if index.fits(index.used + after) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn remove(&self, index: &mut Index, name: &str) {
-        match fs::remove_file(self.root.join(name)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return,
-            _ => {}
-        }
-        if let Some(entry) = index.entries.remove(name) {
-            index.lru.remove(&(entry.used, name.to_owned()));
-            index.used -= entry.allocation;
-        }
-    }
 }
 
-const MAX_BLOCK_FILE: u64 = crate::media_budget::BURST as u64 + 32;
+
+pub(crate) const PACK_BYTES: usize = 8 * crate::media_budget::BURST;
+const MAX_BLOCK_FILE: u64 = PACK_BYTES as u64 + 32;
 
 fn allocation(length: u64) -> u64 {
     length.div_ceil(FILE_OVERHEAD) * FILE_OVERHEAD + FILE_OVERHEAD
@@ -642,6 +629,29 @@ mod tests {
         assert_eq!(status.game_mode_limit_kb_per_sec, 64);
         assert!(!cache.budget.is_limited());
         drop(cache);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn checkpoint_is_single_use_and_bad_checksum_falls_back_to_scan() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let open = || MediaCache::open(root.clone(), Arc::default());
+        let key = digest_parts(&["fixture"]);
+        let cache = open();
+        cache.write(&key, 0, b"hello", cache.epoch(), false);
+        cache.checkpoint();
+        assert_eq!(restore_index(&root).unwrap().0.len(), 1);
+        assert!(restore_index(&root).is_none());
+        let cache = open();
+        cache.checkpoint();
+        let path = root.join(INDEX_FILE);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(path, bytes).unwrap();
+        let cache = open();
+        assert_eq!(cache.read(&key, 0, 5).unwrap(), b"hello");
+        cache.checkpoint();
+        assert_eq!(open().read(&key, 0, 5).unwrap(), b"hello");
         let _ = fs::remove_dir_all(root);
     }
 

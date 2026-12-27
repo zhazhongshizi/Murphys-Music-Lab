@@ -20,6 +20,18 @@ use serde::Serialize;
 
 pub const PROVIDER_PROTOCOL_VERSION: u16 = 1;
 
+/// Submit, child output, cancellation and shutdown all arrive on this channel.
+/// With no in-flight deadline there is no periodic work.
+pub(crate) fn receive_until<T>(
+    receiver: &std::sync::mpsc::Receiver<T>,
+    deadline: Option<std::time::Instant>,
+) -> Result<T, std::sync::mpsc::RecvTimeoutError> {
+    match deadline {
+        Some(at) => receiver.recv_timeout(at.saturating_duration_since(std::time::Instant::now())),
+        None => receiver.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected),
+    }
+}
+
 /// Non-secret provider lifecycle information safe to expose to the renderer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,8 +124,58 @@ impl ProviderRequestPort for ProviderSupervisor {
     }
 }
 
+// Exact host-N membership, including holes from out-of-order or late responses.
+#[derive(Default)]
+pub(crate) struct HostIds(std::collections::HashMap<u64, u64>);
+
+impl HostIds {
+    fn slot(id: &str) -> Option<(u64, u64)> {
+        let digits = id.strip_prefix("host-")?;
+        if digits.starts_with(['0', '+']) { return None; }
+        let n = digits.parse::<u64>().ok()?;
+        Some((n / 64, 1 << (n % 64)))
+    }
+
+    pub(crate) fn insert(&mut self, id: &str) {
+        if let Some((word, bit)) = Self::slot(id) {
+            *self.0.entry(word).or_default() |= bit;
+        }
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        Self::slot(id).is_some_and(|(word, bit)| self.0.get(&word).is_some_and(|bits| bits & bit != 0))
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) -> bool {
+        let Some((word, bit)) = Self::slot(id) else { return false };
+        let Some(bits) = self.0.get_mut(&word) else { return false };
+        if *bits & bit == 0 { return false; }
+        *bits &= !bit;
+        if *bits == 0 { self.0.remove(&word); }
+        true
+    }
+
+    pub(crate) fn clear(&mut self) { self.0.clear(); }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn late_replies_release_blocks_exactly_once() {
+        let mut ids = super::HostIds::default();
+        for n in 1..=100_000 {
+            ids.insert(&format!("host-{n}"));
+        }
+        assert_eq!(ids.0.len(), 1563);
+        assert!(!ids.remove("host-01"));
+        for n in (1..=100_000).rev() {
+            let id = format!("host-{n}");
+            assert!(ids.remove(&id));
+            assert!(!ids.remove(&id));
+        }
+        assert!(ids.0.is_empty());
+    }
+
     use super::*;
 
     #[test]

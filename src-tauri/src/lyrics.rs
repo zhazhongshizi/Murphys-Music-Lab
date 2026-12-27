@@ -1,5 +1,8 @@
+mod parser;
+use parser::*;
+
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Condvar, Mutex},
 };
 
@@ -16,6 +19,10 @@ const MAX_LINE_BYTES: usize = 512;
 const MAX_WORDS_PER_LINE: usize = 256;
 const MAX_WORD_BYTES: usize = 256;
 const QRC_VARIANT_TOLERANCE_MS: u64 = 50;
+const EMBEDDED_TRANSLATION_STRICT_GAP_MS: u64 = 800;
+const EMBEDDED_TRANSLATION_RELAXED_GAP_MS: u64 = 1_500;
+const EMBEDDED_TRANSLATION_TRANS_GAP_MS: u64 = 2_500;
+const MIN_EMBEDDED_PAIRS_FOR_SONG: usize = 3;
 const MAX_BILIBILI_SUBTITLE_MS: u64 = 86_400_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +87,7 @@ pub struct LyricService {
 }
 
 struct LyricState {
-    cached: Option<CachedLyrics>,
+    cached: Vec<CachedLyrics>,
     in_flight: HashMap<String, Arc<LyricFlight>>,
 }
 
@@ -110,7 +117,7 @@ impl LyricService {
             netease: None,
             bilibili: None,
             shared: Mutex::new(LyricState {
-                cached: None,
+                cached: Vec::new(),
                 in_flight: HashMap::new(),
             }),
         }
@@ -191,12 +198,21 @@ impl LyricService {
             );
         }
         if track_id.starts_with("netease:") {
-            // Account-scoped reads; do not serve the legacy QQ cache after logout.
-            return self.load_lines(track_id).map(|lines| ResolvedLyrics {
-                source: None,
-                timeline_end_ms: None,
-                lines: Arc::new(lines),
-            });
+            let provider = self.netease.as_ref().ok_or(LyricError::ProviderUnavailable)?;
+            let generation = provider.ready_generation().map_err(|_| LyricError::AuthenticationRequired)?;
+            let result = self.resolve_cached(
+                &format!("{track_id}:{generation}"),
+                || provider.ready_generation() == Ok(generation),
+                || self.load_lines(track_id).map(|lines| ResolvedLyrics {
+                    source: None,
+                    timeline_end_ms: None,
+                    lines: Arc::new(lines),
+                }),
+            );
+            if provider.ready_generation() != Ok(generation) {
+                return Err(LyricError::AuthenticationRequired);
+            }
+            return result;
         }
         self.resolve_cached(
             track_id,
@@ -225,12 +241,11 @@ impl LyricService {
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(cached) = shared
-                .cached
-                .as_ref()
-                .filter(|cached| cached.cache_key == cache_key)
-            {
-                return Ok(cached.resolved.clone());
+            if let Some(i) = shared.cached.iter().position(|c| c.cache_key == cache_key) {
+                let hit = shared.cached.remove(i);
+                let result = hit.resolved.clone();
+                shared.cached.push(hit);
+                return Ok(result);
             }
             if let Some(flight) = shared.in_flight.get(cache_key) {
                 (flight.clone(), false)
@@ -265,7 +280,10 @@ impl LyricService {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if cache_valid {
                 if let Ok(resolved) = &result {
-                    shared.cached = Some(CachedLyrics {
+                    if shared.cached.len() >= 6 {
+                        shared.cached.remove(0);
+                    }
+                    shared.cached.push(CachedLyrics {
                         cache_key: cache_key.to_owned(),
                         resolved: resolved.clone(),
                     });
@@ -345,27 +363,7 @@ impl LyricService {
         } else {
             None
         };
-        let (original_lines, is_word_timed) =
-            parse_primary_lyrics(&original, word_timed.as_deref().map(String::as_str))?;
-        if original_lines.is_empty() {
-            return Err(LyricError::Unavailable);
-        }
-        let translations = parse_variant_lyrics(&translation, true)?;
-        let romanizations = parse_variant_lyrics(&romanization, false)?;
-        let line_times: Vec<u64> = original_lines.keys().copied().collect();
-        let lines = original_lines
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (at_ms, parsed))| LyricLine {
-                at_ms,
-                end_ms: None,
-                original: parsed.original,
-                words: parsed.words,
-                translation: lookup_variant(&translations, &line_times, idx, at_ms, is_word_timed),
-                romanization: lookup_variant(&romanizations, &line_times, idx, at_ms, is_word_timed),
-            })
-            .collect();
-        Ok(lines)
+        parse_lyrics(&original, word_timed.as_deref().map(String::as_str), &translation, &romanization)
     }
 }
 
@@ -378,130 +376,6 @@ fn load_bilibili_subtitles(
         .subtitles(bvid, cid)
         .map_err(map_bilibili_error)?;
     parse_bilibili_subtitles(bvid, cid, value)
-}
-
-fn parse_bilibili_subtitles(
-    bvid: &str,
-    cid: &str,
-    value: Value,
-) -> Result<ResolvedLyrics, LyricError> {
-    let Some(obj) = value.as_object() else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    if !matches!(obj.len(), 3 | 4) || (obj.len() == 4 && !obj.contains_key("timelineEndMs")) {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let Some(track) = obj.get("track").and_then(Value::as_object) else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    if track.len() != 3
-        || track.get("kind").and_then(Value::as_str) != Some("videoPart")
-        || track.get("bvid").and_then(Value::as_str) != Some(bvid)
-        || track.get("cid").and_then(Value::as_str) != Some(cid)
-    {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let Some(raw_source) = obj.get("source").and_then(Value::as_str) else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    let Some(raw_lines) = obj.get("lines").and_then(Value::as_array) else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    if raw_lines.len() > MAX_TIMED_LINES {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let source = match raw_source {
-        "none" => {
-            if !raw_lines.is_empty() {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            None
-        }
-        "manual" | "unknown" => {
-            if raw_lines.is_empty() {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            Some(LyricSource::BilibiliSubtitle)
-        }
-        "ai" => {
-            if raw_lines.is_empty() {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            Some(LyricSource::BilibiliAiSubtitle)
-        }
-        _ => return Err(LyricError::UpstreamSchemaChanged),
-    };
-
-    let mut lines = Vec::with_capacity(raw_lines.len());
-    let mut prev_at_ms: Option<u64> = None;
-    let mut prev_end_ms: Option<u64> = None;
-    for item in raw_lines {
-        let Some(item_obj) = item.as_object() else {
-            return Err(LyricError::UpstreamSchemaChanged);
-        };
-        if item_obj.len() != 3 {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        let Some(at_ms) = item_obj.get("atMs").and_then(Value::as_u64) else {
-            return Err(LyricError::UpstreamSchemaChanged);
-        };
-        let Some(end_ms) = item_obj.get("endMs").and_then(Value::as_u64) else {
-            return Err(LyricError::UpstreamSchemaChanged);
-        };
-        if end_ms <= at_ms || end_ms > MAX_BILIBILI_SUBTITLE_MS {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        if let (Some(prev_at), Some(prev_end)) = (prev_at_ms, prev_end_ms) {
-            if at_ms <= prev_at || prev_end > at_ms {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-        }
-        let Some(text) = item_obj.get("text").and_then(Value::as_str) else {
-            return Err(LyricError::UpstreamSchemaChanged);
-        };
-        if text.is_empty()
-            || text.trim().is_empty()
-            || text.len() > MAX_LINE_BYTES
-            || text.contains(['\r', '\n', '\0'])
-        {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        prev_at_ms = Some(at_ms);
-        prev_end_ms = Some(end_ms);
-        lines.push(LyricLine {
-            at_ms,
-            end_ms: Some(end_ms),
-            original: text.to_owned(),
-            words: None,
-            translation: None,
-            romanization: None,
-        });
-    }
-
-    let timeline_end_ms = match obj.get("timelineEndMs") {
-        None => None,
-        Some(raw_timeline_end_ms) => {
-            if raw_lines.is_empty() {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            let Some(last_end_ms) = prev_end_ms else {
-                return Err(LyricError::UpstreamSchemaChanged);
-            };
-            let Some(end_ms) = raw_timeline_end_ms.as_u64() else {
-                return Err(LyricError::UpstreamSchemaChanged);
-            };
-            if end_ms > MAX_BILIBILI_SUBTITLE_MS || end_ms < last_end_ms {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            Some(end_ms)
-        }
-    };
-
-    Ok(ResolvedLyrics {
-        source,
-        timeline_end_ms,
-        lines: Arc::new(lines),
-    })
 }
 
 fn map_bilibili_error(error: crate::multi_provider::protocol::Error) -> LyricError {
@@ -548,557 +422,6 @@ fn take_string(
             Ok(Zeroizing::new(value))
         }
         _ => Err(LyricError::UpstreamSchemaChanged),
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ParsedLine {
-    original: String,
-    words: Option<Vec<LyricWord>>,
-}
-
-fn parse_primary_lyrics(
-    original: &str,
-    word_timed: Option<&str>,
-) -> Result<(BTreeMap<u64, ParsedLine>, bool), LyricError> {
-    if let Some(yrc) = word_timed.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(lines) = parse_yrc(yrc) {
-            if !lines.is_empty() {
-                return Ok((lines, true));
-            }
-        }
-    }
-    if let Some(xml_body) = extract_qrc_xml_content(original)? {
-        if has_qrc_line_timestamps(&xml_body) {
-            return Ok((parse_qrc_lines(&xml_body)?, true));
-        }
-        return parse_lrc(&xml_body).map(|map| {
-            (
-                map.into_iter()
-                    .map(|(k, v)| (k, ParsedLine { original: v, words: None }))
-                    .collect(),
-                false,
-            )
-        });
-    }
-    if has_qrc_line_timestamps(original) {
-        return Ok((parse_qrc_lines(original)?, true));
-    }
-    let lrc = parse_lrc(original)?;
-    Ok((
-        lrc.into_iter()
-            .map(|(k, v)| (k, ParsedLine { original: v, words: None }))
-            .collect(),
-        false,
-    ))
-}
-
-fn parse_variant_lyrics(
-    raw: &str,
-    filter_placeholder_slashes: bool,
-) -> Result<BTreeMap<u64, String>, LyricError> {
-    if raw.trim().is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let map = if let Some(xml_body) = extract_qrc_xml_content(raw)? {
-        if has_qrc_line_timestamps(&xml_body) {
-            parse_qrc_lines(&xml_body)?
-                .into_iter()
-                .map(|(k, v)| (k, v.original))
-                .collect()
-        } else {
-            parse_lrc(&xml_body)?
-        }
-    } else if has_qrc_line_timestamps(raw) {
-        parse_qrc_lines(raw)?
-            .into_iter()
-            .map(|(k, v)| (k, v.original))
-            .collect()
-    } else {
-        parse_lrc(raw)?
-    };
-    if !filter_placeholder_slashes {
-        return Ok(map);
-    }
-    Ok(map
-        .into_iter()
-        .filter(|(_, text)| text.trim() != "//")
-        .collect())
-}
-
-fn lookup_variant(
-    variants: &BTreeMap<u64, String>,
-    line_times: &[u64],
-    idx: usize,
-    at_ms: u64,
-    fuzzy: bool,
-) -> Option<String> {
-    if let Some(exact) = variants.get(&at_ms) {
-        return Some(exact.clone());
-    }
-    if !fuzzy {
-        return None;
-    }
-    let start = at_ms.saturating_sub(QRC_VARIANT_TOLERANCE_MS);
-    let end = at_ms.saturating_add(QRC_VARIANT_TOLERANCE_MS);
-    let best = variants
-        .range(start..=end)
-        .min_by_key(|(cand_ms, _)| cand_ms.abs_diff(at_ms))?;
-    let cand_ms = *best.0;
-    let dist = cand_ms.abs_diff(at_ms);
-    if idx > 0 && cand_ms.abs_diff(line_times[idx - 1]) <= dist {
-        return None;
-    }
-    if idx + 1 < line_times.len() && cand_ms.abs_diff(line_times[idx + 1]) < dist {
-        return None;
-    }
-    Some(best.1.clone())
-}
-
-fn extract_qrc_xml_content(raw: &str) -> Result<Option<String>, LyricError> {
-    let trimmed = raw.trim_start();
-    if !(trimmed.starts_with("<?xml")
-        || trimmed.starts_with("<QrcInfos")
-        || trimmed.starts_with("<Lyric_"))
-    {
-        return Ok(None);
-    }
-    let attr_marker = "LyricContent=";
-    let Some(marker_pos) = trimmed.find(attr_marker) else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    let after_eq = &trimmed[marker_pos + attr_marker.len()..];
-    let Some(quote) = after_eq.chars().next().filter(|c| *c == '"' || *c == '\'') else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    let content_start = &after_eq[quote.len_utf8()..];
-    let Some(end_pos) = content_start.find(quote) else {
-        return Err(LyricError::UpstreamSchemaChanged);
-    };
-    let decoded = unescape_xml_attr(&content_start[..end_pos])?;
-    if decoded.len() > MAX_RAW_LYRIC_BYTES || decoded.contains('\0') {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    Ok(Some(decoded))
-}
-
-fn unescape_xml_attr(raw: &str) -> Result<String, LyricError> {
-    let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after_amp = &rest[amp + 1..];
-        let Some(semi) = after_amp.find(';') else {
-            out.push('&');
-            rest = after_amp;
-            continue;
-        };
-        let entity = &after_amp[..semi];
-        match entity {
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "amp" => out.push('&'),
-            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
-                let code = u32::from_str_radix(&entity[2..], 16)
-                    .map_err(|_| LyricError::UpstreamSchemaChanged)?;
-                let ch = char::from_u32(code).ok_or(LyricError::UpstreamSchemaChanged)?;
-                if ch == '\0' {
-                    return Err(LyricError::UpstreamSchemaChanged);
-                }
-                out.push(ch);
-            }
-            _ if entity.starts_with('#') => {
-                let code = entity[1..]
-                    .parse::<u32>()
-                    .map_err(|_| LyricError::UpstreamSchemaChanged)?;
-                let ch = char::from_u32(code).ok_or(LyricError::UpstreamSchemaChanged)?;
-                if ch == '\0' {
-                    return Err(LyricError::UpstreamSchemaChanged);
-                }
-                out.push(ch);
-            }
-            _ => {
-                out.push('&');
-                out.push_str(entity);
-                out.push(';');
-            }
-        }
-        rest = &after_amp[semi + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn has_qrc_line_timestamps(raw: &str) -> bool {
-    raw.lines()
-        .any(|line| parse_bracket_pair(line.trim_start()).is_some())
-}
-
-fn parse_bracket_pair(line: &str) -> Option<(u64, u64, &str)> {
-    let after_open = line.strip_prefix('[')?;
-    let close = after_open.find(']')?;
-    let inside = &after_open[..close];
-    let (a_str, b_str) = inside.split_once(',')?;
-    if a_str.is_empty()
-        || a_str.len() > 10
-        || !a_str.bytes().all(|b| b.is_ascii_digit())
-        || b_str.is_empty()
-        || b_str.len() > 10
-        || !b_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let start = a_str.parse::<u64>().ok()?;
-    let dur = b_str.parse::<u64>().ok()?;
-    if start > MAX_BILIBILI_SUBTITLE_MS || dur > MAX_BILIBILI_SUBTITLE_MS {
-        return None;
-    }
-    Some((start, dur, &after_open[close + 1..]))
-}
-
-fn match_paren_numbers(input: &str, allow_three: bool) -> Option<(u64, u64, usize)> {
-    let after_open = input.strip_prefix('(')?;
-    let close = after_open.find(')')?;
-    let inside = &after_open[..close];
-    let mut parts = inside.split(',');
-    let a_str = parts.next()?;
-    let b_str = parts.next()?;
-    if let Some(c_str) = parts.next() {
-        if !allow_three
-            || parts.next().is_some()
-            || c_str.is_empty()
-            || c_str.len() > 10
-            || !c_str.bytes().all(|b| b.is_ascii_digit())
-        {
-            return None;
-        }
-    }
-    if a_str.is_empty()
-        || a_str.len() > 10
-        || !a_str.bytes().all(|b| b.is_ascii_digit())
-        || b_str.is_empty()
-        || b_str.len() > 10
-        || !b_str.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let start = a_str.parse::<u64>().ok()?;
-    let dur = b_str.parse::<u64>().ok()?;
-    if start > MAX_BILIBILI_SUBTITLE_MS || dur > MAX_BILIBILI_SUBTITLE_MS {
-        return None;
-    }
-    Some((start, dur, 1 + close + 1))
-}
-
-fn finalize_words(mut words: Vec<LyricWord>) -> Option<Vec<LyricWord>> {
-    while words.first().is_some_and(|w| w.text.trim().is_empty()) {
-        words.remove(0);
-    }
-    while words.last().is_some_and(|w| w.text.trim().is_empty()) {
-        words.pop();
-    }
-    if let Some(first) = words.first_mut() {
-        let trimmed = first.text.trim_start().to_owned();
-        first.text = trimmed;
-    }
-    if let Some(last) = words.last_mut() {
-        let trimmed = last.text.trim_end().to_owned();
-        last.text = trimmed;
-    }
-    words.retain(|w| !w.text.is_empty());
-    if words.is_empty() || words.len() > MAX_WORDS_PER_LINE {
-        None
-    } else {
-        Some(words)
-    }
-}
-
-fn parse_qrc_lines(raw: &str) -> Result<BTreeMap<u64, ParsedLine>, LyricError> {
-    let offset_ms = parse_offset(raw)?;
-    let mut result = BTreeMap::new();
-    for raw_line in raw.lines() {
-        let line = raw_line.trim_end_matches('\r').trim_start();
-        if line.is_empty() {
-            continue;
-        }
-        let Some((line_start, _line_dur, body)) = parse_bracket_pair(line) else {
-            continue;
-        };
-        let mut full_text = String::new();
-        let mut words = Vec::new();
-        let mut seg_start = 0usize;
-        let mut idx = 0usize;
-        while idx < body.len() {
-            let ch = body[idx..].chars().next().unwrap();
-            if ch == '(' {
-                if let Some((w_start, w_dur, tag_len)) = match_paren_numbers(&body[idx..], false) {
-                    let token = &body[seg_start..idx];
-                    if token.contains(['\r', '\n', '\0']) || token.len() > MAX_WORD_BYTES {
-                        return Err(LyricError::UpstreamSchemaChanged);
-                    }
-                    full_text.push_str(token);
-                    if !token.is_empty() {
-                        words.push(LyricWord {
-                            text: token.to_owned(),
-                            at_ms: apply_offset(w_start, offset_ms),
-                            duration_ms: w_dur,
-                        });
-                    }
-                    idx += tag_len;
-                    seg_start = idx;
-                    continue;
-                }
-            }
-            idx += ch.len_utf8();
-        }
-        if seg_start < body.len() {
-            let tail = &body[seg_start..];
-            if tail.contains(['\r', '\n', '\0']) {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            full_text.push_str(tail);
-        }
-        let clean = full_text.trim();
-        if clean.is_empty() {
-            continue;
-        }
-        if clean.len() > MAX_LINE_BYTES {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        let adjusted_line = apply_offset(line_start, offset_ms);
-        result.entry(adjusted_line).or_insert_with(|| ParsedLine {
-            original: clean.to_owned(),
-            words: finalize_words(words),
-        });
-        if result.len() > MAX_TIMED_LINES {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-    }
-    Ok(result)
-}
-
-fn parse_yrc(raw: &str) -> Result<BTreeMap<u64, ParsedLine>, LyricError> {
-    let offset_ms = parse_offset(raw)?;
-    let mut result = BTreeMap::new();
-    for raw_line in raw.lines() {
-        let line = raw_line.trim_end_matches('\r').trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line.starts_with('{') {
-            if let Ok(val) = serde_json::from_str::<Value>(line) {
-                if let (Some(t), Some(arr)) = (
-                    val.get("t").and_then(Value::as_u64),
-                    val.get("c").and_then(Value::as_array),
-                ) {
-                    if t <= MAX_BILIBILI_SUBTITLE_MS {
-                        let joined: String = arr
-                            .iter()
-                            .filter_map(|item| item.get("tx").and_then(Value::as_str))
-                            .collect();
-                        let clean = joined.trim();
-                        if !clean.is_empty()
-                            && clean.len() <= MAX_LINE_BYTES
-                            && !clean.contains(['\r', '\n', '\0'])
-                        {
-                            result
-                                .entry(apply_offset(t, offset_ms))
-                                .or_insert_with(|| ParsedLine {
-                                    original: clean.to_owned(),
-                                    words: None,
-                                });
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        let Some((line_start, _line_dur, body)) = parse_bracket_pair(line) else {
-            continue;
-        };
-        let mut full_text = String::new();
-        let mut words = Vec::new();
-        let mut idx = 0usize;
-        let mut current_timing: Option<(u64, u64)> = None;
-        let mut seg_start = 0usize;
-        while idx < body.len() {
-            let ch = body[idx..].chars().next().unwrap();
-            if ch == '(' {
-                if let Some((w_start, w_dur, tag_len)) = match_paren_numbers(&body[idx..], true) {
-                    let token = &body[seg_start..idx];
-                    if token.contains(['\r', '\n', '\0']) || token.len() > MAX_WORD_BYTES {
-                        return Err(LyricError::UpstreamSchemaChanged);
-                    }
-                    full_text.push_str(token);
-                    if let Some((prev_start, prev_dur)) = current_timing {
-                        if !token.is_empty() {
-                            words.push(LyricWord {
-                                text: token.to_owned(),
-                                at_ms: apply_offset(prev_start, offset_ms),
-                                duration_ms: prev_dur,
-                            });
-                        }
-                    }
-                    current_timing = Some((w_start, w_dur));
-                    idx += tag_len;
-                    seg_start = idx;
-                    continue;
-                }
-            }
-            idx += ch.len_utf8();
-        }
-        if seg_start < body.len() {
-            let token = &body[seg_start..];
-            if token.contains(['\r', '\n', '\0']) || token.len() > MAX_WORD_BYTES {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-            full_text.push_str(token);
-            if let Some((prev_start, prev_dur)) = current_timing {
-                if !token.is_empty() {
-                    words.push(LyricWord {
-                        text: token.to_owned(),
-                        at_ms: apply_offset(prev_start, offset_ms),
-                        duration_ms: prev_dur,
-                    });
-                }
-            }
-        }
-        let clean = full_text.trim();
-        if clean.is_empty() {
-            continue;
-        }
-        if clean.len() > MAX_LINE_BYTES {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        let adjusted_line = apply_offset(line_start, offset_ms);
-        result.entry(adjusted_line).or_insert_with(|| ParsedLine {
-            original: clean.to_owned(),
-            words: finalize_words(words),
-        });
-        if result.len() > MAX_TIMED_LINES {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-    }
-    Ok(result)
-}
-
-fn parse_lrc(raw: &str) -> Result<BTreeMap<u64, String>, LyricError> {
-    if raw.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let offset_ms = parse_offset(raw)?;
-    let mut result = BTreeMap::new();
-    for raw_line in raw.lines() {
-        let line = raw_line.trim_end_matches('\r');
-        let (timestamps, text) = parse_line(line)?;
-        if timestamps.is_empty() {
-            continue;
-        }
-        let text = text.trim();
-        if text.is_empty() || text.len() > MAX_LINE_BYTES || text.contains(['\r', '\n', '\0']) {
-            if text.is_empty() {
-                continue;
-            }
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-        for timestamp in timestamps {
-            let adjusted = apply_offset(timestamp, offset_ms);
-            result.entry(adjusted).or_insert_with(|| text.to_owned());
-            if result.len() > MAX_TIMED_LINES {
-                return Err(LyricError::UpstreamSchemaChanged);
-            }
-        }
-    }
-    Ok(result)
-}
-
-fn parse_offset(raw: &str) -> Result<i64, LyricError> {
-    let mut offset = 0_i64;
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let Some(value) = trimmed
-            .strip_prefix("[offset:")
-            .and_then(|value| value.strip_suffix(']'))
-        else {
-            continue;
-        };
-        offset = value
-            .parse::<i64>()
-            .map_err(|_| LyricError::UpstreamSchemaChanged)?;
-        if !(-3_600_000..=3_600_000).contains(&offset) {
-            return Err(LyricError::UpstreamSchemaChanged);
-        }
-    }
-    Ok(offset)
-}
-
-fn parse_line(line: &str) -> Result<(Vec<u64>, &str), LyricError> {
-    let mut remaining = line;
-    let mut timestamps = Vec::new();
-    while let Some(after_open) = remaining.strip_prefix('[') {
-        let Some(close) = after_open.find(']') else {
-            return Err(LyricError::UpstreamSchemaChanged);
-        };
-        let tag = &after_open[..close];
-        let Some(timestamp) = parse_timestamp(tag)? else {
-            break;
-        };
-        timestamps.push(timestamp);
-        remaining = &after_open[close + 1..];
-    }
-    Ok((timestamps, remaining))
-}
-
-fn parse_timestamp(value: &str) -> Result<Option<u64>, LyricError> {
-    let Some((minutes, seconds)) = value.split_once(':') else {
-        return Ok(None);
-    };
-    if minutes.is_empty() || !minutes.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Ok(None);
-    }
-    let minutes = minutes
-        .parse::<u64>()
-        .map_err(|_| LyricError::UpstreamSchemaChanged)?;
-    if minutes > 9_999 {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let (whole_seconds, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
-    if whole_seconds.is_empty()
-        || whole_seconds.len() > 2
-        || !whole_seconds.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.len() > 3
-        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let whole_seconds = whole_seconds
-        .parse::<u64>()
-        .map_err(|_| LyricError::UpstreamSchemaChanged)?;
-    if whole_seconds >= 60 {
-        return Err(LyricError::UpstreamSchemaChanged);
-    }
-    let fraction_ms = match fraction.len() {
-        0 => 0,
-        1 => fraction.parse::<u64>().unwrap_or_default() * 100,
-        2 => fraction.parse::<u64>().unwrap_or_default() * 10,
-        3 => fraction.parse::<u64>().unwrap_or_default(),
-        _ => unreachable!(),
-    };
-    let timestamp = minutes
-        .checked_mul(60_000)
-        .and_then(|value| value.checked_add(whole_seconds * 1_000))
-        .and_then(|value| value.checked_add(fraction_ms))
-        .ok_or(LyricError::UpstreamSchemaChanged)?;
-    Ok(Some(timestamp))
-}
-
-fn apply_offset(timestamp: u64, offset_ms: i64) -> u64 {
-    if offset_ms >= 0 {
-        timestamp.saturating_add(offset_ms as u64)
-    } else {
-        timestamp.saturating_sub(offset_ms.unsigned_abs())
     }
 }
 
@@ -1297,25 +620,24 @@ mod tests {
     }
 
     #[test]
-    fn current_track_cache_reuses_results_and_evicts_as_a_single_slot() {
+    fn recent_tracks_reuse_parsed_lyrics_across_switches() {
         let provider = SequencedProvider::new(vec![
             Ok(lyric_reply("one", "第一首")),
             Ok(lyric_reply("two", "第二首")),
-            Ok(lyric_reply("one", "第一首再次请求")),
         ]);
         let service = LyricService::new(provider.clone());
 
         let first = service.timeline("one", 1).expect("first timeline");
         let cached = service.timeline("one", 2).expect("cached timeline");
         let second = service.timeline("two", 3).expect("second timeline");
-        let evicted = service.timeline("one", 4).expect("evicted timeline");
+        let replay = service.timeline("one", 4).expect("cached replay");
 
-        assert_eq!(provider.requests.load(Ordering::SeqCst), 3);
+        assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
         assert_eq!(first.lines[0].original, "第一首");
         assert_eq!(cached.generation, 2);
         assert_eq!(cached.lines, first.lines);
         assert_eq!(second.lines[0].original, "第二首");
-        assert_eq!(evicted.lines[0].original, "第一首再次请求");
+        assert_eq!(replay.lines, first.lines);
     }
 
     #[test]
@@ -1905,6 +1227,39 @@ mod tests {
     }
 
     #[test]
+    fn qq_qrc_unescaped_album_quotes_do_not_hide_lyrics_or_romanization() {
+        let timeline = service(json!({
+            "trackId": "quoted-album",
+            "lyric": "<QrcInfos><Lyric_1 LyricContent=\"[al:Music \"Album\" Edition]\r\n[1000,500]空(1000,500)\r\n[2000,500]海(2000,500)\r\n\"/></QrcInfos>",
+            "translation": "[00:01.00]天空\n[00:02.00]海洋",
+            "romanization": "<Lyric_1 LyricContent=\"[al:Music \"Album\" Edition]\n[1000,500]sora(1000,500)\n[2000,500]umi(2000,500)\" />"
+        })).timeline("quoted-album", 1).unwrap();
+        assert_eq!(timeline.lines.len(), 2);
+        assert_eq!(timeline.lines[1].original, "海");
+        assert_eq!(timeline.lines[1].translation.as_deref(), Some("海洋"));
+        assert_eq!(timeline.lines[1].romanization.as_deref(), Some("umi"));
+    }
+
+    #[test]
+    fn qq_qrc_quoted_words_preserve_the_rest_of_the_timeline() {
+        let raw = "<Lyric_1 LyricContent=\"[19000,500]Before(19000,500)\n[20525,900]\"Here (20525,400)now\"(20925,500)\n[156104,500]After(156104,500)\" LyricType=\"1\"/>";
+        let (lines, timed) = parse_primary_lyrics(raw, None).unwrap();
+        assert!(timed);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[&20525].original, "\"Here now\"");
+        assert_eq!(lines[&20525].words.as_ref().unwrap().len(), 2);
+        assert_eq!(lines[&156104].original, "After");
+        assert_eq!(
+            extract_qrc_xml_content("<Lyric_1 LyricContent='[00:01]It's &quot;fine&quot;'></Lyric_1>").unwrap().as_deref(),
+            Some("[00:01]It's \"fine\"")
+        );
+        assert_eq!(
+            extract_qrc_xml_content("<Lyric_1 LyricContent=\"[00:01]a \"quote\" with no closing tag"),
+            Err(LyricError::UpstreamSchemaChanged)
+        );
+    }
+
+    #[test]
     fn qq_qrc_xml_preserves_newlines_aligns_centisecond_translations_and_shifts_words() {
         let qrc_xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<QrcInfos>\n<LyricInfo LyricCount=\"1\">\n<Lyric_1 LyricType=\"1\" LyricContent=\"[ti:へび]\n[offset:0]\n[kana:111く(3812,462)も(4274,272)]\n[0,377]へ(0,42)び(42,42) ((294,42)Yorushika)(336,42)\n[6642,5524]わ(6642,220)た(6862,169)し(7031,252)の(7283,468)\n[12166,5607]舌(12166,360)は(12526,315) (14179,0)ま(14785,206)ぶ(14991,397)\"/>\n</LyricInfo>\n</QrcInfos>";
         let trans_lrc = "[00:00.00]//\n[00:06.64]我的鳞片与你相似\n[00:12.16]舌头分为两叉 双眸清醒无眠";
@@ -1978,5 +1333,218 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn folds_qq_embedded_bilingual_lrc_with_staggered_and_same_timestamps() {
+        let lyric = "\
+[00:14.43]静かな世界で 私だけ
+[00:14.68]寂静的世界 只有我一人
+[00:28.43]ねえ 聞こえるかな
+[00:28.43]呐 你听到了吗
+[00:32.68]空中揺れてる 光が
+[00:34.01]空中摇曳着的 那道光
+[00:39.26]歩いている 冷たい風の中
+[00:39.52]向前一直走 在寒冷的风中
+[00:45.77]雪の結晶が 空へ舞い落ちる
+[00:46.02]雪的结晶 从空中飘落
+[00:52.27]星の光を集めて 思い重ねたある夢は
+[00:52.52]星星的光聚集起来 思念重叠的那个梦境
+[01:04.51]オーロラ
+[01:04.51]极光
+[01:31.26] 
+[02:22.26]you and me
+[02:22.51]你和我能再次相会
+[03:11.26]全て忘れそう I need you
+[03:11.51]一切都快忘记了一般 我需要你
+[03:45.00]未经许可,不得翻唱或使用";
+
+        let trans = "\
+[00:00.43]//
+[00:15.42]寂静的世界 只有我一人
+[00:28.84]呐 你听到了吗
+[00:33.08]空中摇曳着的 那道光
+[00:39.85]向前一直走 在寒冷的风中
+[00:46.12]雪的结晶 从空中飘落
+[00:52.87]星星的光聚集起来 
+[00:59.34]思念重叠的那个梦境
+[01:05.22]极光
+[02:22.97]你和我能再次相会
+[03:11.56]一切都快忘记了一般 我需要你";
+
+        let timeline = service(json!({
+            "trackId": "003ga1Uh1JWIww",
+            "lyric": lyric,
+            "translation": trans,
+            "romanization": ""
+        }))
+        .timeline("003ga1Uh1JWIww", 1)
+        .expect("aurora vip timeline");
+
+        assert_eq!(timeline.lines.len(), 10);
+        assert_eq!(timeline.lines[0].at_ms, 14_430);
+        assert_eq!(timeline.lines[0].original, "静かな世界で 私だけ");
+        assert_eq!(
+            timeline.lines[0].translation.as_deref(),
+            Some("寂静的世界 只有我一人")
+        );
+
+        // Same-timestamp embedded bilingual line
+        assert_eq!(timeline.lines[1].at_ms, 28_430);
+        assert_eq!(timeline.lines[1].original, "ねえ 聞こえるかな");
+        assert_eq!(timeline.lines[1].translation.as_deref(), Some("呐 你听到了吗"));
+
+        // 1.33s offset line backed by unaligned `trans`
+        assert_eq!(timeline.lines[2].at_ms, 32_680);
+        assert_eq!(timeline.lines[2].original, "空中揺れてる 光が");
+        assert_eq!(
+            timeline.lines[2].translation.as_deref(),
+            Some("空中摇曳着的 那道光")
+        );
+
+        // Screenshot lines
+        assert_eq!(timeline.lines[4].at_ms, 45_770);
+        assert_eq!(timeline.lines[4].original, "雪の結晶が 空へ舞い落ちる");
+        assert_eq!(
+            timeline.lines[4].translation.as_deref(),
+            Some("雪的结晶 从空中飘落")
+        );
+
+        // Joined 2-line `trans` match + 250ms script pair
+        assert_eq!(timeline.lines[5].at_ms, 52_270);
+        assert_eq!(
+            timeline.lines[5].original,
+            "星の光を集めて 思い重ねたある夢は"
+        );
+        assert_eq!(
+            timeline.lines[5].translation.as_deref(),
+            Some("星星的光聚集起来 思念重叠的那个梦境")
+        );
+
+        // Short same-timestamp katakana + Chinese
+        assert_eq!(timeline.lines[6].at_ms, 64_510);
+        assert_eq!(timeline.lines[6].original, "オーロラ");
+        assert_eq!(timeline.lines[6].translation.as_deref(), Some("极光"));
+
+        // English original + Chinese translation
+        assert_eq!(timeline.lines[7].at_ms, 142_260);
+        assert_eq!(timeline.lines[7].original, "you and me");
+        assert_eq!(
+            timeline.lines[7].translation.as_deref(),
+            Some("你和我能再次相会")
+        );
+
+        // Mixed Japanese/English original + Chinese translation
+        assert_eq!(timeline.lines[8].at_ms, 191_260);
+        assert_eq!(timeline.lines[8].original, "全て忘れそう I need you");
+        assert_eq!(
+            timeline.lines[8].translation.as_deref(),
+            Some("一切都快忘记了一般 我需要你")
+        );
+
+        // Trailing copyright notice remains standalone
+        assert_eq!(timeline.lines[9].at_ms, 225_000);
+        assert_eq!(timeline.lines[9].original, "未经许可,不得翻唱或使用");
+        assert_eq!(timeline.lines[9].translation, None);
+    }
+
+    #[test]
+    fn folds_same_timestamp_bilingual_lrc_without_folding_credits() {
+        let lyric = "\
+[00:00.00]作词 : A
+[00:00.00]作曲 : B
+[00:10.00]Hello world
+[00:10.00]你好世界
+[00:20.00]Good night
+[00:20.00]晚安";
+
+        let timeline = service(json!({
+            "trackId": "dual-same-ts",
+            "lyric": lyric,
+            "translation": "",
+            "romanization": ""
+        }))
+        .timeline("dual-same-ts", 1)
+        .expect("same-ts bilingual timeline");
+
+        assert_eq!(timeline.lines.len(), 3);
+        assert_eq!(timeline.lines[0].original, "作词 : A");
+        assert_eq!(timeline.lines[0].translation, None);
+        assert_eq!(timeline.lines[1].original, "Hello world");
+        assert_eq!(timeline.lines[1].translation.as_deref(), Some("你好世界"));
+        assert_eq!(timeline.lines[2].original, "Good night");
+        assert_eq!(timeline.lines[2].translation.as_deref(), Some("晚安"));
+    }
+
+    #[test]
+    fn does_not_fold_fast_monolingual_chinese_or_incidental_english_lyrics() {
+        let fast_chinese = "\
+[00:01.00]第一句快节奏中文
+[00:01.25]第二句快节奏中文
+[00:02.00]第三句快节奏中文
+[00:02.25]第四句快节奏中文
+[00:03.00]第五句快节奏中文
+[00:03.25]第六句快节奏中文";
+
+        let zh_timeline = service(json!({
+            "trackId": "fast-zh",
+            "lyric": fast_chinese,
+            "translation": "",
+            "romanization": ""
+        }))
+        .timeline("fast-zh", 1)
+        .expect("fast chinese timeline");
+        assert_eq!(zh_timeline.lines.len(), 6);
+        assert!(zh_timeline.lines.iter().all(|line| line.translation.is_none()));
+
+        let incidental_english = "\
+[00:01.00]故事从这里开始
+[00:05.00]Baby I love you
+[00:05.50]我一直在这里等你
+[00:10.00]穿过人海走向你
+[00:15.00]风吹过夏天的夜晚
+[00:20.00]月光落在你的肩上
+[00:25.00]我们都没有说话";
+
+        let mixed_timeline = service(json!({
+            "trackId": "mixed-zh",
+            "lyric": incidental_english,
+            "translation": "",
+            "romanization": ""
+        }))
+        .timeline("mixed-zh", 1)
+        .expect("mixed chinese timeline");
+        assert_eq!(mixed_timeline.lines.len(), 7);
+        assert!(mixed_timeline
+            .lines
+            .iter()
+            .all(|line| line.translation.is_none()));
+    }
+
+    #[test]
+    fn preserves_standard_aligned_external_translations_without_folding_primary() {
+        let lyric = "\
+[00:01.00]Hello
+[00:01.30]世界
+[00:05.00]Goodbye
+[00:05.30]明天";
+        let trans = "\
+[00:01.00]你好
+[00:05.00]再见";
+
+        let timeline = service(json!({
+            "trackId": "aligned-ext",
+            "lyric": lyric,
+            "translation": trans,
+            "romanization": ""
+        }))
+        .timeline("aligned-ext", 1)
+        .expect("aligned external trans timeline");
+
+        assert_eq!(timeline.lines.len(), 4);
+        assert_eq!(timeline.lines[0].translation.as_deref(), Some("你好"));
+        assert_eq!(timeline.lines[1].original, "世界");
+        assert_eq!(timeline.lines[2].translation.as_deref(), Some("再见"));
+        assert_eq!(timeline.lines[3].original, "明天");
     }
 }

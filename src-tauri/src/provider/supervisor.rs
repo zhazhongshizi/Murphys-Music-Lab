@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     ffi::OsString,
     io::{self, BufReader, Read, Write},
     path::PathBuf,
@@ -26,7 +26,7 @@ use super::{
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_HANDSHAKE_ITEMS: usize = 128;
 const EVENT_BUFFER: usize = 64;
-const COORDINATOR_POLL: Duration = Duration::from_millis(100);
+use super::HostIds;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderError {
@@ -464,6 +464,11 @@ pub trait ProviderRecoveryPort {
 }
 
 pub trait ProviderRecoveryHook: Send + Sync {
+    /// A host with its own delayed restart policy needs the event stream to
+    /// close even when the last child died with no outstanding requests.
+    fn stop_on_exhaustion(&self) -> bool {
+        false
+    }
     fn allow_replay(&self) -> bool {
         true
     }
@@ -556,8 +561,8 @@ struct Coordinator {
     child: Option<ChildProcess>,
     deferred: VecDeque<Inbound>,
     pending: HashMap<String, PendingEntry>,
-    completed_ids: HashSet<String>,
-    abandoned_ids: HashSet<String>,
+    completed_ids: HostIds,
+    abandoned_ids: HostIds,
     subscribers: Vec<SyncSender<ProviderEvent>>,
     generation: u64,
     restarts_used: u8,
@@ -586,8 +591,8 @@ impl Coordinator {
             child: None,
             deferred: VecDeque::new(),
             pending: HashMap::new(),
-            completed_ids: HashSet::new(),
-            abandoned_ids: HashSet::new(),
+            completed_ids: HostIds::default(),
+            abandoned_ids: HostIds::default(),
             subscribers: Vec::new(),
             generation: 0,
             restarts_used: 0,
@@ -619,7 +624,8 @@ impl Coordinator {
             let message = if let Some(message) = self.deferred.pop_front() {
                 Ok(message)
             } else {
-                self.receiver.recv_timeout(self.next_wait())
+                let deadline = self.pending.values().filter_map(|entry| entry.deadline).min();
+                super::receive_until(&self.receiver, deadline)
             };
 
             match message {
@@ -701,7 +707,7 @@ impl Coordinator {
 
     fn cancel(&mut self, id: &str) {
         if let Some(entry) = self.pending.remove(id) {
-            self.abandoned_ids.insert(id.to_owned());
+            self.abandoned_ids.insert(id);
             let _ = entry.response.send(Err(ProviderError::Cancelled));
         }
     }
@@ -756,12 +762,12 @@ impl Coordinator {
 
     fn complete_response(&mut self, id: String, reply: ProviderReply) {
         if let Some(entry) = self.pending.remove(&id) {
-            self.completed_ids.insert(id);
+            self.completed_ids.insert(&id);
             let _ = entry.response.send(Ok(reply));
             return;
         }
         if self.abandoned_ids.remove(&id) {
-            self.completed_ids.insert(id);
+            self.completed_ids.insert(&id);
             return;
         }
         let error = if self.completed_ids.contains(&id) {
@@ -789,16 +795,6 @@ impl Coordinator {
             // report an unknown outcome instead of being duplicated.
             self.recover_after_failure(ProviderError::RequestTimeout);
         }
-    }
-
-    fn next_wait(&self) -> Duration {
-        self.pending
-            .values()
-            .filter_map(|entry| entry.deadline)
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
-            .min()
-            .unwrap_or(COORDINATOR_POLL)
-            .min(COORDINATOR_POLL)
     }
 
     fn recover_after_failure(&mut self, cause: ProviderError) {
@@ -840,12 +836,6 @@ impl Coordinator {
             }
         }
 
-        if self.restarts_used >= self.config.max_restarts {
-            self.fail_all(ProviderError::Unavailable);
-            self.set_snapshot(ProviderSnapshot::failed());
-            return;
-        }
-
         while self.restarts_used < self.config.max_restarts {
             if self.stop_requested.load(Ordering::Acquire) {
                 self.fail_all(ProviderError::SupervisorStopped);
@@ -870,6 +860,10 @@ impl Coordinator {
         }
         self.fail_all(ProviderError::Unavailable);
         self.set_snapshot(ProviderSnapshot::failed());
+        if self.recovery.as_ref().is_some_and(|hook| hook.stop_on_exhaustion()) {
+            self.stop_requested.store(true, Ordering::Release);
+            let _ = self.inbound.send(Inbound::Shutdown);
+        }
     }
 
     fn replay_pending(&mut self) {
@@ -1330,6 +1324,20 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn completion_bitmap_preserves_gaps_and_rejects_aliases() {
+        let mut ids = HostIds::default();
+        for id in ["host-65", "host-63", "host-1", "host-64"] {
+            ids.insert(id);
+            assert!(ids.contains(id));
+        }
+        for other in ["host-2", "host-66", "host-01", "host-+1", "handshake-1"] {
+            assert!(!ids.contains(other));
+        }
+        ids.clear();
+        assert!(!ids.contains("host-64"));
+    }
 
     #[test]
     fn launch_requires_an_absolute_existing_executable() {

@@ -19,6 +19,33 @@ use std::sync::{
     mpsc::{self, Receiver, Sender},
     Arc, Mutex, Weak,
 };
+use std::time::{Duration, Instant};
+// Only a saved login can be resumed. After three attempts a fresh user action
+// is required, with a cooldown even if many requests arrive together.
+const RETRY_SECONDS: [u64; 3] = [2, 8, 30];
+#[derive(Default)]
+struct Resume {
+    account: Option<PublicAccount>,
+    attempts: usize,
+    demand_after: Option<Instant>,
+}
+impl Resume {
+    fn take_demand(&mut self, now: Instant) -> bool {
+        if self.demand_after.is_some_and(|due| now >= due) {
+            self.demand_after = None;
+            return true;
+        }
+        false
+    }
+    fn backoff(&mut self, now: Instant) -> Option<Duration> {
+        if let Some(&seconds) = RETRY_SECONDS.get(self.attempts) {
+            self.attempts += 1;
+            return Some(Duration::from_secs(seconds));
+        }
+        self.demand_after = Some(now + Duration::from_secs(60));
+        None
+    }
+}
 struct State {
     lifecycle: Lifecycle,
     process: Option<Arc<ProviderSupervisor>>,
@@ -26,12 +53,16 @@ struct State {
     account: Option<PublicAccount>,
     child_generation: u64,
     accepting: bool,
-    failed_stop: Option<u64>,
+    resume: Option<Resume>,
+    revision: u64,
     deletions: usize,
 }
-pub struct QqEvent {
-    pub generation: u64,
-    pub event: ProviderEvent,
+pub enum QqEvent {
+    Child {
+        generation: u64,
+        event: ProviderEvent,
+    },
+    StatusChanged,
 }
 pub struct QqHost {
     launch: ProviderLaunch,
@@ -41,6 +72,7 @@ pub struct QqHost {
     events: Mutex<Vec<Sender<QqEvent>>>,
     weak: Weak<QqHost>,
     startup: Mutex<()>,
+    verification: Mutex<()>,
     invalidator: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 impl QqHost {
@@ -132,13 +164,15 @@ impl QqHost {
                 account: None,
                 child_generation: 0,
                 accepting: false,
-                failed_stop: None,
+                resume: None,
+                revision: 0,
                 deletions: 0,
             }),
             secrets: CoordinatedStore::new(Arc::new(QqStore(store))),
             events: Mutex::new(Vec::new()),
             weak: weak.clone(),
             startup: Mutex::new(()),
+            verification: Mutex::new(()),
             invalidator: Mutex::new(None),
         })
     }
@@ -174,7 +208,10 @@ impl QqHost {
         if !state.lifecycle.business_allowed() {
             return None;
         }
-        Some((state.lifecycle.generation(), state.account.as_ref()?.music_id.clone()))
+        Some((
+            state.lifecycle.generation(),
+            state.account.as_ref()?.music_id.clone(),
+        ))
     }
     pub fn account(&self) -> Option<PublicAccount> {
         let s = self.state.lock().unwrap();
@@ -183,6 +220,22 @@ impl QqHost {
         } else {
             None
         }
+    }
+    pub(crate) fn auth_snapshot(&self) -> crate::AuthSnapshot {
+        let s = self.state.lock().unwrap();
+        if s.lifecycle.business_allowed() {
+            crate::AuthSnapshot::authenticated(s.account.clone())
+        } else if s.resume.is_some() {
+            crate::AuthSnapshot::unavailable()
+        } else {
+            crate::AuthSnapshot::signed_out()
+        }
+    }
+    fn status_changed(&self) {
+        self.events
+            .lock()
+            .unwrap()
+            .retain(|tx| tx.send(QqEvent::StatusChanged).is_ok());
     }
     pub fn subscribe_events(&self) -> Result<Receiver<QqEvent>, ProviderError> {
         let (tx, rx) = mpsc::channel();
@@ -193,11 +246,14 @@ impl QqHost {
         &self,
         intent: StartIntent,
         expected: Option<u64>,
+        automatic: bool,
     ) -> Result<Arc<ProviderSupervisor>, ProviderError> {
         let _startup = self.startup.lock().unwrap();
         let (generation, old) = {
             let mut s = self.state.lock().unwrap();
-            if expected.is_some_and(|g| g != s.lifecycle.generation()) {
+            if expected.is_some_and(|g| g != s.lifecycle.generation())
+                || (automatic && s.resume.is_none())
+            {
                 return Err(ProviderError::Cancelled);
             }
             if s.deletions != 0 {
@@ -219,7 +275,11 @@ impl QqHost {
             s.session = None;
             s.account = None;
             s.accepting = false;
-            s.failed_stop = None;
+            if intent == StartIntent::Login {
+                s.resume = None;
+            } else {
+                s.resume.get_or_insert_with(Resume::default).demand_after = None;
+            }
             (t.generation, s.process.take())
         };
         if let Some(p) = old {
@@ -236,7 +296,9 @@ impl QqHost {
                 return Err(e);
             }
         };
-        let events = process.subscribe_events()?;
+        let events = process
+            .subscribe_events()
+            .inspect_err(|_| self.fail(generation))?;
         {
             let mut s = self.state.lock().unwrap();
             if s.lifecycle.generation() != generation
@@ -248,7 +310,11 @@ impl QqHost {
             }
             s.process = Some(process.clone());
         }
+        if intent == StartIntent::Restore {
+            self.status_changed();
+        }
         let weak = self.weak.clone();
+        let source = Arc::downgrade(&process);
         std::thread::spawn(move || {
             for event in events {
                 let Some(host) = weak.upgrade() else { return };
@@ -256,13 +322,18 @@ impl QqHost {
                 // epoch now, before enqueueing to the asynchronous renderer bridge.
                 let generation = {
                     let s = host.state.lock().unwrap();
-                    if event.generation != s.child_generation {
+                    if event.generation != s.child_generation
+                        || !s
+                            .process
+                            .as_ref()
+                            .is_some_and(|p| source.ptr_eq(&Arc::downgrade(p)))
+                    {
                         continue;
                     }
                     s.lifecycle.generation()
                 };
                 host.events.lock().unwrap().retain(|tx| {
-                    tx.send(QqEvent {
+                    tx.send(QqEvent::Child {
                         generation,
                         event: event.clone(),
                     })
@@ -271,14 +342,14 @@ impl QqHost {
             }
             if let Some(host) = weak.upgrade() {
                 let failed = {
-                    let mut s = host.state.lock().unwrap();
-                    s.failed_stop.take().map(|g| (g, s.process.take()))
+                    let s = host.state.lock().unwrap();
+                    s.process
+                        .as_ref()
+                        .filter(|p| source.ptr_eq(&Arc::downgrade(p)))
+                        .map(|_| s.lifecycle.generation())
                 };
-                if let Some((g, process)) = failed {
-                    if let Some(p) = process {
-                        p.stop();
-                    }
-                    host.stopped(g);
+                if let Some(g) = failed {
+                    host.fail(g);
                 }
             }
         });
@@ -310,12 +381,16 @@ impl QqHost {
             .as_ref()
             .is_err_and(|e| *e != AuthError::SessionNotFound)
         {
-            self.fail_when(generation, |phase| {
-                matches!(
-                    phase,
-                    Phase::Starting | Phase::Authenticating | Phase::Restoring
-                )
-            });
+            self.fail_when(
+                generation,
+                |phase| {
+                    matches!(
+                        phase,
+                        Phase::Starting | Phase::Authenticating | Phase::Restoring
+                    )
+                },
+                false,
+            );
         }
         result
     }
@@ -375,6 +450,10 @@ impl QqHost {
         s.lifecycle
             .authenticated(generation, public, persistence)
             .map_err(|_| AuthError::InvalidResponse)?;
+        s.resume = (persistence == Persistence::Saved).then(|| Resume {
+            account: Some(account.clone()),
+            ..Default::default()
+        });
         s.account = Some(account);
         Ok(())
     }
@@ -391,22 +470,96 @@ impl QqHost {
         {
             return Ok(RecoveryState::SignedOut);
         }
-        self.start(StartIntent::Restore, Some(observed))
-            .map_err(|_| AuthError::ProviderUnavailable)?;
+        if self
+            .start(StartIntent::Restore, Some(observed), false)
+            .is_err()
+        {
+            let s = self.state.lock().unwrap();
+            if let Some(account) = s.account.clone().filter(|_| s.lifecycle.business_allowed()) {
+                return Ok(RecoveryState::Authenticated { account });
+            }
+            return if s.resume.is_none() && s.lifecycle.phase() == Phase::Disabled {
+                Ok(RecoveryState::SignedOut)
+            } else {
+                Err(AuthError::ProviderUnavailable)
+            };
+        }
         Ok(self
             .account()
             .map(|account| RecoveryState::Authenticated { account })
             .unwrap_or(RecoveryState::SignedOut))
     }
     pub fn refresh(&self) -> Result<RecoveryState, AuthError> {
-        let generation = self.ticket(None)?;
+        let (generation, revision, process) = {
+            let s = self.state.lock().unwrap();
+            (
+                s.lifecycle.generation(),
+                s.revision,
+                s.process.clone().ok_or(AuthError::SessionNotFound)?,
+            )
+        };
+        let _flight = self.verification.lock().unwrap();
+        self.refresh_at(generation, revision, &process)
+    }
+    // Pin the refresh to the exact supervisor and account that received the rejection.
+    // Never redirect it through request() after a logout or a new QR login.
+    fn refresh_at(
+        &self,
+        generation: u64,
+        revision: u64,
+        process: &ProviderSupervisor,
+    ) -> Result<RecoveryState, AuthError> {
+        let account = {
+            let s = self.state.lock().unwrap();
+            if s.lifecycle.generation() != generation || !s.lifecycle.business_allowed() {
+                return Err(AuthError::SessionNotFound);
+            }
+            let account = s.account.clone().ok_or(AuthError::SessionNotFound)?;
+            if s.revision != revision {
+                return Ok(RecoveryState::Authenticated { account });
+            }
+            account
+        };
         let host = self.weak.upgrade().ok_or(AuthError::ProviderUnavailable)?;
         let store = EpochQqStore { host, generation };
-        let result = crate::auth::refresh_credential(&store, &mut |r| self.request(r))?;
-        if self.ticket(None) != Ok(generation) {
+        let mut transport_failed = false;
+        let result = crate::auth::refresh_credential(
+            &store,
+            &mut |r| {
+                let reply = process.request(r);
+                transport_failed = reply.is_err();
+                reply
+            },
+            Some(&account),
+        );
+        if self.generation() != generation {
             return Err(AuthError::SessionNotFound);
         }
-        Ok(result)
+        match &result {
+            Ok(_) => {
+                let mut s = self.state.lock().unwrap();
+                if s.lifecycle.generation() != generation {
+                    return Err(AuthError::SessionNotFound);
+                }
+                s.revision = s.revision.wrapping_add(1);
+                s.resume = Some(Resume {
+                    account: Some(account),
+                    ..Default::default()
+                });
+            }
+            Err(
+                AuthError::CredentialInvalid
+                | AuthError::AccountRestricted
+                | AuthError::DeviceLimit,
+            ) => self.reject_login(generation),
+            Err(_) if transport_failed => self.fail(generation),
+            _ => {}
+        }
+        result
+    }
+    fn reject_login(&self, generation: u64) {
+        crate::file_logging::event("qq_recovery_login_required");
+        self.fail_when(generation, |_| true, true);
     }
     pub fn cancel(&self, generation: u64, session: &str) {
         let (stop, next) = {
@@ -442,7 +595,7 @@ impl QqHost {
             self.secrets.invalidate(old, next);
             s.session = None;
             s.account = None;
-            s.failed_stop = None;
+            s.resume = None;
             (s.process.take(), next)
         };
         let _startup = self.startup.lock().unwrap();
@@ -467,6 +620,7 @@ impl QqHost {
             let mut s = self.state.lock().unwrap();
             let old = s.lifecycle.generation();
             let _ = s.lifecycle.shutdown();
+            s.resume = None;
             let next = s.lifecycle.generation();
             self.secrets.invalidate(old, next);
             (s.process.take(), next)
@@ -479,18 +633,52 @@ impl QqHost {
     }
     fn stopped(&self, g: u64) {
         let mut s = self.state.lock().unwrap();
-        if s.lifecycle.generation() == g
-            && s.lifecycle.phase() == Phase::Stopping
-            && s.deletions == 0
+        if s.lifecycle.generation() != g
+            || s.lifecycle.phase() != Phase::Stopping
+            || s.deletions != 0
         {
-            self.invalidate_session();
-            let _ = s.lifecycle.stopped(g);
+            return;
+        }
+        self.invalidate_session();
+        let _ = s.lifecycle.stopped(g);
+        self.status_changed();
+        if let Some(resume) = &mut s.resume {
+            if let Some(delay) = resume.backoff(Instant::now()) {
+                crate::file_logging::event("qq_recovery_retry_scheduled");
+                self.schedule(g, delay);
+            } else {
+                crate::file_logging::event("qq_recovery_waiting_for_demand");
+            }
         }
     }
-    fn fail(&self, g: u64) {
-        self.fail_when(g, |_| true);
+    fn schedule(&self, generation: u64, delay: Duration) {
+        let weak = self.weak.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            if let Some(host) = weak.upgrade() {
+                let _ = host.start(StartIntent::Restore, Some(generation), true);
+            }
+        });
     }
-    fn fail_when(&self, g: u64, predicate: impl FnOnce(Phase) -> bool) {
+    /// Called on returning to the app or a real business request, never by preload.
+    pub(crate) fn resume_on_demand(&self) -> bool {
+        let mut s = self.state.lock().unwrap();
+        if s.lifecycle.business_allowed() || s.resume.is_none() {
+            return false;
+        }
+        if s.lifecycle.phase() == Phase::Disabled {
+            let resume = s.resume.as_mut().unwrap();
+            if resume.take_demand(Instant::now()) {
+                crate::file_logging::event("qq_recovery_on_demand");
+                self.schedule(s.lifecycle.generation(), Duration::ZERO);
+            }
+        }
+        true
+    }
+    fn fail(&self, g: u64) {
+        self.fail_when(g, |_| true, false);
+    }
+    fn fail_when(&self, g: u64, predicate: impl FnOnce(Phase) -> bool, terminal: bool) {
         let (stop, next) = {
             let mut s = self.state.lock().unwrap();
             if s.lifecycle.generation() != g
@@ -499,7 +687,15 @@ impl QqHost {
             {
                 return;
             }
-            let _ = s.lifecycle.fail(g, ErrorCode::ProviderUnavailable);
+            if terminal {
+                s.resume = None;
+            }
+            let code = if s.resume.is_none() && s.lifecycle.phase() != Phase::Authenticating {
+                ErrorCode::AuthenticationRequired
+            } else {
+                ErrorCode::ProviderUnavailable
+            };
+            let _ = s.lifecycle.fail(g, code);
             let next = s.lifecycle.generation();
             self.secrets.invalidate(g, next);
             s.account = None;
@@ -517,10 +713,17 @@ impl ProviderRequestPort for QqHost {
         let method = request.method();
         let auth = method.starts_with("auth.");
         let process = if method == "auth.qr.start" {
-            self.start(StartIntent::Login, None)?
+            self.start(StartIntent::Login, None, false)?
         } else {
             let s = self.state.lock().unwrap();
             if !auth && !s.lifecycle.business_allowed() {
+                if s.resume.is_some() {
+                    drop(s);
+                    if !request.is_speculative() {
+                        self.resume_on_demand();
+                    }
+                    return Err(ProviderError::Unavailable);
+                }
                 return Ok(ProviderReply::Failure {
                     code: "authentication_required".into(),
                     retryable: false,
@@ -528,12 +731,14 @@ impl ProviderRequestPort for QqHost {
             }
             s.process.clone().ok_or(ProviderError::Unavailable)?
         };
-        let generation = {
+        let (generation, revision) = {
             let s = self.state.lock().unwrap();
-            if !s.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
+            if !s.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process))
+                || (!auth && !s.lifecycle.business_allowed())
+            {
                 return Err(ProviderError::Cancelled);
             }
-            s.lifecycle.generation()
+            (s.lifecycle.generation(), s.revision)
         };
         let reply = process.request(request.clone());
         if self.state.lock().unwrap().lifecycle.generation() != generation {
@@ -559,10 +764,23 @@ impl ProviderRequestPort for QqHost {
                 code.as_str(),
                 "credential_invalid" | "authentication_required"
             );
-            if !auth && invalid && !request.is_speculative() {
+            if !auth && invalid {
+                if request.is_speculative() {
+                    return Err(ProviderError::Unavailable);
+                }
                 // A business endpoint can reject its request identity even while the
                 // shared credential is valid. Verify on the same Provider without
                 // routing through QqHost or replaying the original operation.
+                let _flight = self.verification.lock().unwrap();
+                {
+                    let s = self.state.lock().unwrap();
+                    if s.lifecycle.generation() != generation {
+                        return Err(ProviderError::Cancelled);
+                    }
+                    if s.revision != revision {
+                        return Ok(rejected_operation(&request, true));
+                    }
+                }
                 let check = process.request(ProviderRequest::read_only(
                     "auth.credential.check",
                     Default::default(),
@@ -577,36 +795,59 @@ impl ProviderRequestPort for QqHost {
                         result.get("status").and_then(Value::as_str)
                     }
                     Ok(ProviderReply::Failure { code, .. }) if code == "credential_invalid" => {
-                        Some("expired")
+                        Some("invalid")
                     }
                     _ => None,
                 };
-                if status == Some("expired") {
-                    self.fail_when(generation, |phase| phase == Phase::Ready);
-                    return Ok(ProviderReply::Failure {
-                        code: "authentication_required".into(),
-                        retryable: false,
-                    });
+                match status {
+                    Some("expired") => {
+                        crate::file_logging::event("qq_runtime_check_expired");
+                        match self.refresh_at(generation, revision, &process) {
+                            Ok(_) => return Ok(rejected_operation(&request, true)),
+                            Err(
+                                AuthError::CredentialInvalid
+                                | AuthError::AccountRestricted
+                                | AuthError::DeviceLimit,
+                            ) => {}
+                            Err(_) => {
+                                self.fail(generation);
+                                return Ok(rejected_operation(&request, false));
+                            }
+                        }
+                    }
+                    Some("invalid") => self.reject_login(generation),
+                    Some("authenticated") => {
+                        crate::file_logging::event("qq_runtime_check_valid");
+                        return Ok(rejected_operation(&request, true));
+                    }
+                    _ => {
+                        crate::file_logging::event("qq_runtime_check_inconclusive");
+                        return Ok(rejected_operation(&request, false));
+                    }
                 }
-                // Report an operation failure, rather than asking a signed-in
-                // user to log in again or treating a failed check as proof.
-                let code = if status == Some("authenticated")
-                    && request.semantics() == RequestSemantics::WriteNeverReplay
-                {
-                    "write_rejected"
-                } else {
-                    "upstream_unavailable"
-                };
                 return Ok(ProviderReply::Failure {
-                    code: code.into(),
+                    code: "authentication_required".into(),
                     retryable: false,
                 });
             }
-            self.fail_when(generation, |phase| {
-                invalid || (auth && phase != Phase::Ready)
-            });
+            self.fail_when(
+                generation,
+                |phase| invalid || (auth && phase != Phase::Ready),
+                invalid,
+            );
         }
         reply
+    }
+}
+fn rejected_operation(request: &ProviderRequest, verified: bool) -> ProviderReply {
+    let code = if verified && request.semantics() == RequestSemantics::WriteNeverReplay {
+        "write_rejected"
+    } else {
+        "upstream_unavailable"
+    };
+    ProviderReply::Failure {
+        code: code.into(),
+        retryable: false,
     }
 }
 impl Drop for QqHost {
@@ -616,6 +857,9 @@ impl Drop for QqHost {
 }
 struct QqRecovery(Weak<QqHost>);
 impl ProviderRecoveryHook for QqRecovery {
+    fn stop_on_exhaustion(&self) -> bool {
+        true
+    }
     fn allow_replay(&self) -> bool {
         false
     }
@@ -625,13 +869,17 @@ impl ProviderRecoveryHook for QqRecovery {
         provider: &mut dyn ProviderRecoveryPort,
     ) -> Result<(), ProviderError> {
         let host = self.0.upgrade().ok_or(ProviderError::SupervisorStopped)?;
-        let generation = {
+        let (generation, expected) = {
             let mut s = host.state.lock().unwrap();
             if matches!(s.lifecycle.phase(), Phase::Disabled | Phase::Stopping) {
                 return Err(ProviderError::SupervisorStopped);
             }
             s.child_generation = child_generation;
             if child_generation > 1 {
+                if s.resume.is_none() {
+                    return Err(ProviderError::Unavailable);
+                }
+                crate::file_logging::event("qq_recovery_child_restarted");
                 let old = s.lifecycle.generation();
                 let _ = s.lifecycle.fail(old, ErrorCode::ProviderUnavailable);
                 let stopped = s.lifecycle.generation();
@@ -644,6 +892,7 @@ impl ProviderRecoveryHook for QqRecovery {
                 host.invalidate_session();
                 s.session = None;
                 s.account = None;
+                host.status_changed();
             }
             let g = s.lifecycle.generation();
             if s.lifecycle.phase() == Phase::Starting {
@@ -654,13 +903,17 @@ impl ProviderRecoveryHook for QqRecovery {
             if s.lifecycle.phase() == Phase::Authenticating {
                 return Ok(());
             }
-            g
+            (g, s.resume.as_ref().and_then(|r| r.account.clone()))
         };
         let store = EpochQqStore {
             host: host.clone(),
             generation,
         };
-        let state = crate::auth::recover_credential(&store, &mut |r| provider.request(r));
+        let state = crate::auth::recover_credential_for(
+            &store,
+            &mut |r| provider.request(r),
+            expected.as_ref(),
+        );
         let mut s = host.state.lock().unwrap();
         if s.lifecycle.generation() != generation || s.lifecycle.phase() != Phase::Restoring {
             return Err(ProviderError::Cancelled);
@@ -678,18 +931,31 @@ impl ProviderRecoveryHook for QqRecovery {
                         Persistence::Saved,
                     )
                     .map_err(|_| ProviderError::Unavailable)?;
+                s.resume = Some(Resume {
+                    account: Some(account.clone()),
+                    ..Default::default()
+                });
                 s.account = Some(account);
+                crate::file_logging::event("qq_recovery_authenticated");
+                if child_generation > 1 {
+                    host.status_changed();
+                }
                 Ok(())
             }
-            _ => {
-                if child_generation == 1 {
-                    return Err(ProviderError::Unavailable);
+            result => {
+                if matches!(
+                    result,
+                    Ok(_)
+                        | Err(AuthError::CredentialInvalid
+                            | AuthError::AccountRestricted
+                            | AuthError::DeviceLimit)
+                ) {
+                    s.resume = None;
+                    crate::file_logging::event("qq_recovery_login_required");
+                } else {
+                    crate::file_logging::event("qq_recovery_temporary_failure");
                 }
-                let _ = s.lifecycle.fail(generation, ErrorCode::ProviderUnavailable);
-                host.secrets
-                    .invalidate(generation, s.lifecycle.generation());
-                s.account = None;
-                s.failed_stop = Some(s.lifecycle.generation());
+                // Never join the supervisor on its own coordinator thread.
                 if let Some(p) = &s.process {
                     p.request_stop();
                 }
@@ -720,5 +986,24 @@ impl CredentialStore for EpochQqStore {
     // Recovery never deletes saved credentials. Only explicit, coordinated logout does.
     fn delete(&self) -> Result<(), CredentialError> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retries_stop_until_a_single_new_demand_after_cooldown() {
+        let mut resume = Resume::default();
+        let now = Instant::now();
+        for delay in [2, 8, 30] {
+            assert_eq!(resume.backoff(now), Some(Duration::from_secs(delay)));
+            assert!(!resume.take_demand(now + Duration::from_secs(300)));
+        }
+        assert_eq!(resume.backoff(now), None);
+        assert!(!resume.take_demand(now + Duration::from_secs(59)));
+        assert!(resume.take_demand(now + Duration::from_secs(60)));
+        assert!(!resume.take_demand(now + Duration::from_secs(61)));
+        assert_eq!(resume.backoff(now), None);
     }
 }

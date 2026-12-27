@@ -393,8 +393,24 @@ impl PersistenceService {
         tx.commit().map_err(unavailable)
     }
 
+    #[cfg(test)]
     pub(crate) fn record_listening(
         &self,
+        id: &str,
+        title: &str,
+        artist: &str,
+        elapsed: u64,
+        qualified: bool,
+        now: u64,
+    ) -> Result<(), PersistenceError> {
+        let connection = self.listening_connection()?;
+        let tx = Self::begin_listening(&connection)?;
+        Self::append_listen(&tx, id, title, artist, elapsed, qualified, now)?;
+        tx.commit().map_err(unavailable)
+    }
+
+    pub(crate) fn append_listen(
+        tx: &rusqlite::Transaction<'_>,
         id: &str,
         title: &str,
         artist: &str,
@@ -409,8 +425,6 @@ impl PersistenceService {
         {
             return Err(PersistenceError::InvalidData);
         }
-        let mut connection = self.connection()?;
-        let tx = connection.transaction().map_err(unavailable)?;
         let now = i64::try_from(now).map_err(|_| PersistenceError::InvalidData)?;
         let elapsed = i64::try_from(elapsed).map_err(|_| PersistenceError::InvalidData)?;
         tx.execute(
@@ -419,8 +433,8 @@ impl PersistenceService {
         )
         .map_err(unavailable)?;
         tx.execute("INSERT INTO listening_totals VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(track_id) DO UPDATE SET title=excluded.title,artist=excluded.artist,listened_ms=listened_ms+excluded.listened_ms,qualified_plays=qualified_plays+excluded.qualified_plays,last_played_ms=excluded.last_played_ms", params![id,title,artist,elapsed,i64::from(qualified),now]).map_err(unavailable)?;
-        crate::listening_analytics::record(&tx, id, now, elapsed, qualified)?;
-        crate::memory_tapes::register(&tx, now, elapsed)?;
+        crate::listening_analytics::record(tx, id, now, elapsed, qualified)?;
+        crate::memory_tapes::register(tx, now, elapsed)?;
         tx.execute("INSERT INTO listening_daily VALUES(?1,?2,?3,?4) ON CONFLICT(track_id,day) DO UPDATE SET listened_ms=listened_ms+excluded.listened_ms,qualified_plays=qualified_plays+excluded.qualified_plays",params![id,now/86_400_000,elapsed,i64::from(qualified)]).map_err(unavailable)?;
         tx.execute(
             "DELETE FROM listening_daily WHERE day < ?1",
@@ -441,7 +455,7 @@ impl PersistenceService {
             tx.execute("INSERT INTO listening_events(track_id,title,artist,played_at_ms) VALUES(?1,?2,?3,?4)",params![id,title,artist,now]).map_err(unavailable)?;
             tx.execute("DELETE FROM listening_events WHERE event_id IN (SELECT event_id FROM listening_events ORDER BY event_id DESC LIMIT -1 OFFSET 5000)",[]).map_err(unavailable)?;
         }
-        tx.commit().map_err(unavailable)
+        Ok(())
     }
 
     #[cfg(test)]

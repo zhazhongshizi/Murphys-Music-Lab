@@ -1,6 +1,6 @@
 {
   "name": "qqmusic-gui",
-  "version": "2.3.2",
+  "version": "3.0.0",
   "description": "Murphy’s Music Lab — a local-first Windows music player.",
   "license": "GPL-3.0-or-later",
   "private": true,
@@ -25,6 +25,7 @@
     "build:rhine": "tsc -p vendor/rhine/tsconfig.json"
   },
   "dependencies": {
+    "@material/material-color-utilities": "0.4.0",
     "@tauri-apps/api": "^2.10.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

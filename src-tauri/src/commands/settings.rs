@@ -237,3 +237,92 @@ pub(crate) async fn settings_set_mv_fallback_enabled(
     }
     Ok(SettingsSnapshot::from_settings(&settings))
 }
+
+#[tauri::command]
+pub(crate) async fn system_fonts_list(
+    refresh: Option<bool>,
+) -> Result<Vec<crate::system_fonts::SystemFontFamily>, PublicError> {
+    let should_refresh = refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::system_fonts::list_system_fonts(should_refresh)
+    })
+    .await
+    .map_err(|_| {
+        crate::diagnostics::PublicError::new(
+            crate::diagnostics::PublicErrorKind::LocalStateUnavailable,
+            crate::diagnostics::Operation::Persistence,
+        )
+    })?
+    .map_err(|_| {
+        crate::diagnostics::PublicError::new(
+            crate::diagnostics::PublicErrorKind::LocalStateUnavailable,
+            crate::diagnostics::Operation::Persistence,
+        )
+    })
+}
+
+fn custom_fonts_error() -> PublicError {
+    crate::diagnostics::PublicError::new(
+        crate::diagnostics::PublicErrorKind::LocalStateUnavailable,
+        crate::diagnostics::Operation::Persistence,
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn custom_fonts_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::custom_fonts::CustomFontMetadata>, PublicError> {
+    let service = state.custom_fonts.clone().ok_or_else(custom_fonts_error)?;
+    tauri::async_runtime::spawn_blocking(move || service.list())
+        .await
+        .map_err(|_| custom_fonts_error())?
+        .map_err(|_| custom_fonts_error())
+}
+
+#[tauri::command]
+pub(crate) async fn custom_fonts_import(
+    state: State<'_, AppState>,
+) -> Result<Option<crate::custom_fonts::CustomFontImportResult>, PublicError> {
+    let service = state.custom_fonts.clone().ok_or_else(custom_fonts_error)?;
+    tauri::async_runtime::spawn_blocking(move || service.import_selected())
+        .await
+        .map_err(|_| custom_fonts_error())?
+        .map_err(|_| custom_fonts_error())
+}
+
+#[tauri::command]
+pub(crate) async fn custom_font_bytes(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<tauri::ipc::Response, PublicError> {
+    let service = state.custom_fonts.clone().ok_or_else(custom_fonts_error)?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || service.read_bytes(&id))
+        .await
+        .map_err(|_| custom_fonts_error())?
+        .map_err(|err| match err {
+            crate::custom_fonts::CustomFontError::InvalidId => crate::diagnostics::PublicError::new(
+                crate::diagnostics::PublicErrorKind::InvalidRequest,
+                crate::diagnostics::Operation::Persistence,
+            ),
+            _ => custom_fonts_error(),
+        })?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub(crate) async fn custom_font_delete(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, PublicError> {
+    let service = state.custom_fonts.clone().ok_or_else(custom_fonts_error)?;
+    tauri::async_runtime::spawn_blocking(move || service.delete(&id))
+        .await
+        .map_err(|_| custom_fonts_error())?
+        .map_err(|err| match err {
+            crate::custom_fonts::CustomFontError::InvalidId => crate::diagnostics::PublicError::new(
+                crate::diagnostics::PublicErrorKind::InvalidRequest,
+                crate::diagnostics::Operation::Persistence,
+            ),
+            _ => custom_fonts_error(),
+        })
+}

@@ -32,6 +32,7 @@
 /* Hide static source & destination covers while the shared hero cover is in flight so there is never a double cover. */
 .app-shell[data-cover-flight="active"] .stage__cover-column > .album-artwork,
 .app-shell[data-cover-flight="active"] .player-bar__track .album-artwork,
-.app-shell[data-cover-flight="active"] .immersive-lyrics__cover-btn .album-artwork {
+.app-shell[data-cover-flight="active"] .immersive-lyrics__cover-btn .album-artwork,
+.app-shell[data-cover-flight="active"] [data-color-lab-cover="true"] {
   visibility: hidden !important;
 }

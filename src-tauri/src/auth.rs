@@ -665,7 +665,7 @@ impl AuthService {
             return host.refresh();
         }
         let mut request = |request| self.provider.request(request);
-        refresh_credential(self.credential_store.as_ref(), &mut request)
+        refresh_credential(self.credential_store.as_ref(), &mut request, None)
     }
 
     pub fn logout(&self) -> Result<LogoutResult, AuthError> {
@@ -705,10 +705,18 @@ pub(crate) fn recover_credential(
     credential_store: &dyn CredentialStore,
     request: &mut AuthRequest<'_>,
 ) -> Result<RecoveryState, AuthError> {
+    recover_credential_for(credential_store, request, None)
+}
+
+pub(crate) fn recover_credential_for(
+    credential_store: &dyn CredentialStore,
+    request: &mut AuthRequest<'_>,
+    expected: Option<&PublicAccount>,
+) -> Result<RecoveryState, AuthError> {
     let Some(secret) = credential_store.read().map_err(map_credential_error)? else {
         return Ok(RecoveryState::SignedOut);
     };
-    let credential: Value = match serde_json::from_slice(secret.payload()) {
+    let mut credential: Value = match serde_json::from_slice(secret.payload()) {
         Ok(credential) => credential,
         Err(_) => {
             credential_store.delete().map_err(map_credential_error)?;
@@ -726,6 +734,10 @@ pub(crate) fn recover_credential(
             return Err(error);
         }
     };
+    if expected.is_some_and(|old| old != &account) {
+        zeroize_value(&mut credential);
+        return Err(AuthError::CredentialInvalid);
+    }
     let params = Map::from_iter([("credential".to_owned(), credential)]);
     match request_success(
         request,
@@ -753,7 +765,7 @@ pub(crate) fn recover_credential(
         }
         Ok(result) if is_status(&result, "expired") => {
             crate::file_logging::event("auth_check_expired");
-            refresh_credential(credential_store, request)
+            refresh_credential(credential_store, request, Some(&account))
         }
         Ok(mut result) => {
             zeroize_map(&mut result);
@@ -770,13 +782,17 @@ pub(crate) fn recover_credential(
 pub(crate) fn refresh_credential(
     credential_store: &dyn CredentialStore,
     request: &mut AuthRequest<'_>,
+    expected: Option<&PublicAccount>,
 ) -> Result<RecoveryState, AuthError> {
     // Fixed event names only: never record credentials or upstream response bodies.
     crate::file_logging::event("auth_refresh_started");
-    let reply = request_success(
-        request,
-        ProviderRequest::write("auth.credential.refresh", Map::new()),
-    );
+    let reply = match request(ProviderRequest::write("auth.credential.refresh", Map::new())) {
+        Ok(ProviderReply::Failure { code, .. }) if code == "authentication_required" => {
+            Err(AuthError::CredentialInvalid)
+        }
+        Ok(reply) => normalize_provider_reply(reply),
+        Err(error) => Err(map_provider_error(error)),
+    };
     crate::file_logging::event(if reply.is_ok() {
         "auth_refresh_reply_success"
     } else {
@@ -784,15 +800,20 @@ pub(crate) fn refresh_credential(
     });
     let mut result = reply?;
     let status = take_string(&mut result, "status")?;
-    let credential = result
+    let mut credential = result
         .remove("credential")
         .ok_or(AuthError::InvalidResponse)?;
     if status != "authenticated" || !result.is_empty() {
-        let mut credential = credential;
         zeroize_value(&mut credential);
         return Err(AuthError::InvalidResponse);
     }
-    let account = public_account_from_credential(&credential)?;
+    let account = match public_account_from_credential(&credential) {
+        Ok(account) if expected.is_none_or(|old| old == &account) => account,
+        _ => {
+            zeroize_value(&mut credential);
+            return Err(AuthError::CredentialInvalid);
+        }
+    };
     replace_stored_credential(credential_store, credential)?;
     crate::file_logging::event("auth_refresh_persisted");
     Ok(RecoveryState::Authenticated { account })

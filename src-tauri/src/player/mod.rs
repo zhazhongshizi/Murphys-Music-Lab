@@ -268,6 +268,7 @@ impl PlayerSnapshot {
 /// Serial control boundary for the future Windows MediaPlayer-backed actor.
 /// Playback URLs remain internal to Rust and are never part of PlayerSnapshot.
 pub trait PlayerEngine: Send {
+    fn set_event_worker(&self, _worker: std::thread::Thread) {}
     fn snapshot(&self) -> PlayerSnapshot;
     /// Returns the latest trusted state without forcing a native position sample.
     fn cached_snapshot(&self) -> PlayerSnapshot {

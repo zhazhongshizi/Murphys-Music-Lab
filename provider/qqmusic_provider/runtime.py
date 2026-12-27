@@ -125,6 +125,9 @@ class ProviderRuntime:
         device_path: Path | str | None = None,
     ) -> None:
         self._handshake_complete = False
+        # Store dense host sequence numbers as bits. Keep exact string identity
+        # for handshake, recovery and other protocol clients.
+        self._host_id_blocks: dict[int, int] = {}
         self._seen_request_ids: set[str] = set()
         self._session: QQMusicSession | None = None
         if (
@@ -146,6 +149,8 @@ class ProviderRuntime:
         self._playback = PlaybackService(playback_source) if production or playback_source else None
         self._library = LibraryService(library_source) if production or library_source else None
         self._upstream_slots = anyio.Semaphore(UPSTREAM_CONCURRENCY)
+        # Leave one of the four existing slots available for playback under catalog load.
+        self._browse_slots = anyio.Semaphore(UPSTREAM_CONCURRENCY - 1)
         self._admission_gate = anyio.Lock()
         self._write_lock = anyio.Lock()
         self._background_group: TaskGroup | None = None
@@ -171,9 +176,19 @@ class ProviderRuntime:
             await self._session.initialize()
 
     def admit(self, request: Request) -> None:
-        if request.request_id in self._seen_request_ids:
-            raise ProtocolViolation("duplicate_request_id")
-        self._seen_request_ids.add(request.request_id)
+        key = request.request_id
+        digits = key[5:] if key.startswith("host-") else ""
+        if digits.isascii() and digits.isdecimal() and not digits.startswith("0"):
+            block, position = divmod(int(digits), 1024)
+            bits = self._host_id_blocks.get(block, 0)
+            mask = 1 << position
+            if bits & mask:
+                raise ProtocolViolation("duplicate_request_id")
+            self._host_id_blocks[block] = bits | mask
+        else:
+            if key in self._seen_request_ids:
+                raise ProtocolViolation("duplicate_request_id")
+            self._seen_request_ids.add(key)
 
         if not self._handshake_complete:
             if request.method != FIRST_METHOD:
@@ -251,7 +266,7 @@ class ProviderRuntime:
 
     async def _dispatch_read(self, request: Request) -> dict[str, object]:
         failed_generation = self._session.generation if self._session is not None else 0
-        async with self._upstream_slot():
+        async with self._read_slot(request.method):
             try:
                 with anyio.fail_after(UPSTREAM_TIMEOUT_SECONDS):
                     return await self._dispatch_business(request)
@@ -261,12 +276,21 @@ class ProviderRuntime:
             return error_frame(request.request_id, "upstream_timeout", retryable=True)
         async with self._exclusive_upstream():
             await self._session.rebuild_if_current(failed_generation)
-        async with self._upstream_slot():
+        async with self._read_slot(request.method):
             try:
                 with anyio.fail_after(UPSTREAM_TIMEOUT_SECONDS):
                     return await self._dispatch_business(request)
             except TimeoutError:
                 return error_frame(request.request_id, "upstream_timeout", retryable=True)
+
+    @asynccontextmanager
+    async def _read_slot(self, method: str) -> AsyncIterator[None]:
+        if method in IMPLEMENTED_CATALOG_METHODS or method in IMPLEMENTED_LIBRARY_METHODS:
+            async with self._browse_slots, self._upstream_slot():
+                yield
+        else:
+            async with self._upstream_slot():
+                yield
 
     @asynccontextmanager
     async def _upstream_slot(self) -> AsyncIterator[None]:

@@ -36,6 +36,9 @@ pub struct Metrics {
     pub head: AtomicU64,
     pub range: AtomicU64,
     pub bytes: AtomicU64,
+    // Bytes yielded to the current decoder, including cache hits. Prefetch
+    // and validation traffic must not hide a stalled audio response.
+    pub(crate) delivered_bytes: AtomicU64,
 }
 struct Source {
     url: url::Url,

@@ -323,6 +323,12 @@ impl PlaybackController {
         self.bridged.lock().unwrap().as_ref().is_some_and(|b| !self.account_valid(b))
     }
 
+    pub(crate) fn qq_bridge_metrics(&self) -> Option<Arc<crate::multi_provider::media_bridge::Metrics>> {
+        self.bridged.lock().unwrap().as_ref()
+            .filter(|source| source.provider_id == OnlineProviderId::Qqmusic)
+            .map(|source| source.bridge.metrics())
+    }
+
     pub fn resolve_load_and_play(
         &self,
         track: TrackSummary,
@@ -383,7 +389,11 @@ impl PlaybackController {
         }
         let generation = if let Some((_, registry)) = &self.smooth {
             Some(registry.playback_account(OnlineProviderId::Qqmusic)
-                .ok_or(PlaybackError::AuthenticationRequired)?.0)
+                .ok_or_else(|| if !trace.speculative && registry.qq_recovering() {
+                    PlaybackError::ProviderUnavailable
+                } else {
+                    PlaybackError::AuthenticationRequired
+                })?.0)
         } else { None };
         let request = ProviderRequest::read_only("playback.resolve", params);
         let request = if trace.speculative { request.speculative() } else { request };
@@ -696,6 +706,11 @@ impl PlaybackController {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .cached_snapshot()
+    }
+
+    pub(crate) fn set_event_worker(&self, worker: std::thread::Thread) {
+        self.player.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_event_worker(worker);
     }
 
     pub fn try_native_event(&self) -> Option<NativePlayerEvent> {

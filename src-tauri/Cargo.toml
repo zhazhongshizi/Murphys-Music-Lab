@@ -1,6 +1,6 @@
 [package]
 name = "qqmusic-gui"
-version = "2.3.2"
+version = "3.0.0"
 description = "Murphy’s Music Lab — a local-first music player"
 authors = ["QQ Music GUI contributors"]
 edition = "2021"
@@ -67,6 +67,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 tokio = { version = "1", features = ["net", "sync", "time"] }
+hashlink = "=0.12.1"
 rusqlite = { version = "=0.40.1", features = ["bundled", "backup"] }
 semver = "=1.0.28"
 reqwest = { version = "=0.12.28", features = ["blocking", "stream"] }
@@ -100,6 +101,7 @@ windows = { version = "=0.61.3", features = [
   "Storage_Streams",
   "Win32_Foundation",
   "Win32_Globalization",
+  "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",

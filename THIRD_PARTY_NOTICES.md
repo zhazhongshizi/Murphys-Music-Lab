@@ -50,6 +50,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
+## Material Color Utilities
+
+- Project: `material-foundation/material-color-utilities`
+- Source: https://github.com/material-foundation/material-color-utilities/tree/main/typescript
+- Package: `@material/material-color-utilities`
+- Locked runtime version: `0.4.0` (`package.json`, `pnpm-lock.yaml`)
+- License: Apache-2.0
+- Notice file: [licenses/provider-g/notices/frontend-_material_material-color-utilities-0.4.0/LICENSE](licenses/provider-g/notices/frontend-_material_material-color-utilities-0.4.0/LICENSE)
+- Use: 播放器“莫奈”动态配色模式（QuantizerCelebi、Score、HCT 与官方 `SchemeTonalSpot` / `SchemeVibrant` / `SchemeExpressive` / `SchemeMonochrome` / `SchemeNeutral`）。
+
 ## Runtime framework baseline
 
 当前安全本地边界的直接 Rust 依赖包括：

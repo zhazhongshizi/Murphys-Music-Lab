@@ -10,8 +10,11 @@ import {
   type FocusEvent,
   type KeyboardEvent,
   type PointerEvent,
+  type RefObject,
 } from "react";
 
+import { resolveEffectiveStroke } from "../appearance/effectiveStroke";
+import type { Stroke } from "../appearance/types";
 import type { TimedLyricWord } from "../../contracts/lyrics";
 import type { LyricLine } from "../player/fixtures";
 import { getPlaybackClockAnchor, subscribePlaybackClock, type LyricsStatus } from "../player/playerStore";
@@ -36,6 +39,13 @@ export interface ScrollingLyricsProps {
   readonly variant?: "stage" | "immersive";
   readonly centerOnMount?: boolean;
   readonly wordMotionEnabled?: boolean;
+  readonly allowLineMotion?: boolean;
+  readonly stroke?: Stroke;
+  readonly staticOnly?: boolean;
+  readonly customPaletteActive?: boolean;
+  readonly customStyle?: CSSProperties;
+  readonly lyricFontStyle?: CSSProperties;
+  readonly lyricFontKey?: string;
   readonly playbackActive?: boolean;
   readonly showTranslation?: boolean;
   readonly showRomanization?: boolean;
@@ -279,11 +289,15 @@ function ActiveWordSpans({
   limitFrameRate,
   playbackActive,
   explicitPositionMs,
+  fontSignature,
+  measureTargetRef,
 }: {
   readonly words: readonly TimedLyricWord[];
   readonly limitFrameRate: boolean;
   readonly playbackActive: boolean;
   readonly explicitPositionMs?: number;
+  readonly fontSignature?: string;
+  readonly measureTargetRef?: RefObject<HTMLParagraphElement | null>;
 }) {
   const groups = useMemo(() => groupLyricWordsForLayout(words), [words]);
   const spanRefs = useRef<(HTMLSpanElement | null)[]>([]);
@@ -293,6 +307,9 @@ function ActiveWordSpans({
   if (clockRef.current === null) {
     clockRef.current = new SmoothPlaybackClock();
   }
+  const latestPosInputsRef = useRef({ explicitPositionMs, playbackActive });
+  latestPosInputsRef.current = { explicitPositionMs, playbackActive };
+  const initialFontSignatureRef = useRef(fontSignature);
 
   const measureStreamMetrics = useCallback(() => {
     const next: StreamWordMetric[] = [];
@@ -396,6 +413,82 @@ function ActiveWordSpans({
           : readInterpolatedPositionMs();
     applySweepAt(initialPos);
   }, [words, explicitPositionMs, measureStreamMetrics, applySweepAt]);
+
+  const remeasureAndRepaint = useCallback(() => {
+    metricsRef.current = [];
+    prevStateRef.current = [];
+    measureStreamMetrics();
+    if (isReducedMotionPreferred()) {
+      for (let i = 0; i < words.length; i += 1) {
+        const span = spanRefs.current[i];
+        if (!span) continue;
+        span.style.setProperty("--word-lift", "0");
+        span.dataset.wordState = "sung";
+      }
+      return;
+    }
+    const { explicitPositionMs: latestExplicit, playbackActive: latestPlaying } = latestPosInputsRef.current;
+    const pos =
+      latestExplicit !== undefined
+        ? latestExplicit
+        : latestPlaying && clockRef.current
+          ? clockRef.current.sample()
+          : readInterpolatedPositionMs();
+    applySweepAt(pos);
+  }, [words, measureStreamMetrics, applySweepAt]);
+
+  // Invalidate cached word metrics immediately when lyric font changes without resetting clock or playback.
+  useLayoutEffect(() => {
+    if (initialFontSignatureRef.current === fontSignature) return;
+    initialFontSignatureRef.current = fontSignature;
+    remeasureAndRepaint();
+  }, [fontSignature, remeasureAndRepaint]);
+
+  // Re-measure once web/system fonts finish loading after switching font family.
+  useEffect(() => {
+    if (!fontSignature || typeof document === "undefined" || !("fonts" in document) || !document.fonts) {
+      return undefined;
+    }
+    let disposed = false;
+    const fonts = document.fonts;
+    const onDone = () => {
+      if (!disposed) remeasureAndRepaint();
+    };
+    void fonts.ready.then(onDone).catch(() => undefined);
+    fonts.addEventListener?.("loadingdone", onDone);
+    return () => {
+      disposed = true;
+      fonts.removeEventListener?.("loadingdone", onDone);
+    };
+  }, [fontSignature, remeasureAndRepaint]);
+
+  // Observe only the active original paragraph; coalesce layout deltas into one rAF (zero per-frame measurement).
+  useEffect(() => {
+    const target = measureTargetRef?.current;
+    if (!target || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    let rafId: number | null = null;
+    let lastW = target.clientWidth;
+    let lastH = target.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const nextW = target.clientWidth;
+      const nextH = target.clientHeight;
+      if (Math.abs(nextW - lastW) < 0.5 && Math.abs(nextH - lastH) < 0.5) return;
+      lastW = nextW;
+      lastH = nextH;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        remeasureAndRepaint();
+      });
+    });
+    observer.observe(target);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [measureTargetRef, remeasureAndRepaint]);
 
   useEffect(() => {
     if (isReducedMotionPreferred()) {
@@ -523,13 +616,22 @@ export function ScrollingLyrics({
   variant = "stage",
   centerOnMount = false,
   wordMotionEnabled = true,
+  allowLineMotion,
+  stroke = "existing",
+  staticOnly = false,
+  customPaletteActive = false,
+  customStyle,
+  lyricFontStyle,
+  lyricFontKey,
   playbackActive = false,
   showTranslation = true,
   showRomanization = true,
   hideEyebrow = false,
 }: ScrollingLyricsProps) {
+  const effectiveLineMotion = allowLineMotion ?? wordMotionEnabled;
   const containerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const activeOriginalRef = useRef<HTMLParagraphElement | null>(null);
   const flipAnimationsRef = useRef<Map<number, Animation>>(new Map());
   const prevLineVisualTopsRef = useRef<Map<number, number>>(new Map());
   const expectedScrollTopRef = useRef<number | null>(null);
@@ -539,6 +641,13 @@ export function ScrollingLyrics({
   const programmaticScrollTimer = useRef<number | null>(null);
   const lastActiveIndex = useRef(-1);
   const hasCenteredLine = useRef(false);
+  const initialLyricFontKeyRef = useRef(lyricFontKey);
+  const mergedStyle = useMemo<CSSProperties | undefined>(() => {
+    if (!customStyle && !lyricFontStyle) return undefined;
+    if (!lyricFontStyle) return customStyle;
+    if (!customStyle) return lyricFontStyle;
+    return { ...customStyle, ...lyricFontStyle };
+  }, [customStyle, lyricFontStyle]);
 
   // Continuous sub-poll line scheduler: subscribes to clockAnchor updates (every 500ms poll + seeks)
   // and arms exact boundary timers so every lyric line lands on-beat and Word #1 always starts at 0%.
@@ -705,28 +814,62 @@ export function ScrollingLyrics({
     lineRefs.current.length = lyrics.length;
   }, [lyrics, cancelFlipAnimations]);
 
+  const recenterActiveLine = useCallback(() => {
+    const container = containerRef.current;
+    const current = activeIndexRef.current;
+    const active = current >= 0 ? lineRefs.current[current] : null;
+    if (!container || !active || userScrolling || keyboardActive) return;
+    cancelFlipAnimations();
+    programmaticScroll.current = true;
+    const anchorRatio = variant === "immersive" ? IMMERSIVE_ANCHOR_RATIO : STAGE_ANCHOR_RATIO;
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const targetTop = Math.max(
+      0,
+      Math.min(maxScroll, active.offsetTop - container.clientHeight * anchorRatio + active.clientHeight / 2),
+    );
+    expectedScrollTopRef.current = targetTop;
+    if (typeof container.scrollTo === "function") {
+      container.scrollTo({ top: targetTop, behavior: "instant" });
+    } else {
+      container.scrollTop = targetTop;
+    }
+    releaseProgrammaticScrollSoon(container);
+  }, [variant, userScrolling, keyboardActive, cancelFlipAnimations, releaseProgrammaticScrollSoon]);
+
   // Recenter after a tablet rotation or panel resize, without resetting outro state.
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || typeof ResizeObserver === "undefined" || userScrolling) return;
-    let timer: number | undefined;
+    if (!container || typeof ResizeObserver === "undefined" || userScrolling || keyboardActive) return;
     const observer = new ResizeObserver(() => {
-      const current = activeIndexRef.current;
-      const active = current >= 0 ? lineRefs.current[current] : null;
-      if (!active) return;
-      cancelFlipAnimations();
-      programmaticScroll.current = true;
-      const anchorRatio = variant === "immersive" ? IMMERSIVE_ANCHOR_RATIO : STAGE_ANCHOR_RATIO;
-      container.scrollTo({
-        top: Math.max(0, active.offsetTop - container.clientHeight * anchorRatio + active.clientHeight / 2),
-        behavior: "instant",
-      });
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => { programmaticScroll.current = false; }, 600);
+      recenterActiveLine();
     });
     observer.observe(container);
-    return () => { observer.disconnect(); window.clearTimeout(timer); };
-  }, [userScrolling, lyrics, variant, cancelFlipAnimations]);
+    return () => { observer.disconnect(); };
+  }, [userScrolling, keyboardActive, lyrics, variant, recenterActiveLine]);
+
+  // Recenter cleanly when custom lyric font changes so taller/wrapping lines stay anchored without false manual scroll.
+  useLayoutEffect(() => {
+    if (initialLyricFontKeyRef.current === lyricFontKey) return;
+    initialLyricFontKeyRef.current = lyricFontKey;
+    recenterActiveLine();
+  }, [lyricFontKey, recenterActiveLine]);
+
+  useEffect(() => {
+    if (!lyricFontKey || typeof document === "undefined" || !("fonts" in document) || !document.fonts) {
+      return undefined;
+    }
+    let disposed = false;
+    const fonts = document.fonts;
+    const onDone = () => {
+      if (!disposed) recenterActiveLine();
+    };
+    void fonts.ready.then(onDone).catch(() => undefined);
+    fonts.addEventListener?.("loadingdone", onDone);
+    return () => {
+      disposed = true;
+      fonts.removeEventListener?.("loadingdone", onDone);
+    };
+  }, [lyricFontKey, recenterActiveLine]);
 
   // Synchronous FLIP + Physical Spring Cascade before paint so line switches have 0px jump and silky elasticity.
   useLayoutEffect(() => {
@@ -754,7 +897,7 @@ export function ScrollingLyrics({
 
     const stepDiff = prevIndex >= 0 ? Math.abs(effectiveActiveIndex - prevIndex) : 999;
     const canRunFlipSpring =
-      wordMotionEnabled &&
+      effectiveLineMotion &&
       !reducedMotion &&
       container.clientHeight > 0 &&
       typeof active.animate === "function" &&
@@ -849,7 +992,7 @@ export function ScrollingLyrics({
     keyboardActive,
     variant,
     centerOnMount,
-    wordMotionEnabled,
+    effectiveLineMotion,
     lyrics,
     captureVisualPositions,
     cancelFlipAnimations,
@@ -1020,6 +1163,12 @@ export function ScrollingLyrics({
     ? "lyrics-scroll lyrics-scroll--immersive"
     : "lyrics-scroll";
 
+  const effectiveActiveStrokePreview = resolveEffectiveStroke(stroke, {
+    motionAllowed: wordMotionEnabled && !staticOnly && !isReducedMotionPreferred(),
+    staticOnly,
+  });
+  const isCustomLyrics = customPaletteActive || stroke !== "existing";
+
   if (lyrics.length === 0) {
     const emptyStatus = lyricsStatus === "error"
       ? "error"
@@ -1030,8 +1179,12 @@ export function ScrollingLyrics({
       <section
         aria-label="同步歌词"
         className={rootClassName}
+        data-lyric-custom={isCustomLyrics ? "true" : undefined}
+        data-lyric-font={lyricFontKey ? "custom" : undefined}
+        data-lyric-stroke={effectiveActiveStrokePreview}
         data-lyrics-status={emptyStatus}
-        data-word-motion={wordMotionEnabled ? "on" : "off"}
+        data-word-motion={effectiveLineMotion ? "on" : "off"}
+        style={mergedStyle}
       >
         {!hideEyebrow ? <p className="lyrics-scroll__eyebrow">正在播放 · 歌词</p> : null}
         <div className="lyrics-scroll__empty">
@@ -1047,8 +1200,12 @@ export function ScrollingLyrics({
     <section
       aria-label="同步歌词"
       className={rootClassName}
+      data-lyric-custom={isCustomLyrics ? "true" : undefined}
+      data-lyric-font={lyricFontKey ? "custom" : undefined}
+      data-lyric-stroke={effectiveActiveStrokePreview}
       data-lyrics-status={lyricsStatus ?? "ready"}
-      data-word-motion={wordMotionEnabled ? "on" : "off"}
+      data-word-motion={effectiveLineMotion ? "on" : "off"}
+      style={mergedStyle}
     >
       {!hideEyebrow ? <p className="lyrics-scroll__eyebrow">{eyebrowLabel}</p> : null}
       <div
@@ -1079,14 +1236,26 @@ export function ScrollingLyrics({
           );
           const isKeyboardFocused = seekable && keyboardActive && index === effectiveFocusedIndex;
           const lineId = seekable ? `${listId}-line-${index}` : undefined;
-          const hasWordWipe = Boolean(wordMotionEnabled && isActive && line.words && line.words.length > 0);
-          const distance = variant === "immersive" && wordMotionEnabled && !userScrolling
+          const hasWordTimings = Boolean(line.words && line.words.length > 0);
+          const wordSweepAllowed = Boolean(wordMotionEnabled && !staticOnly && hasWordTimings);
+          const lineStroke = isActive
+            ? resolveEffectiveStroke(stroke, { motionAllowed: wordSweepAllowed, staticOnly })
+            : undefined;
+          const hasWordWipe = Boolean(
+            isActive &&
+              (lineStroke === "existing"
+                ? wordSweepAllowed
+                : lineStroke === "sweep" || lineStroke === "wash"),
+          );
+          const distance = variant === "immersive" && effectiveLineMotion && !userScrolling
             ? distanceBucket(index, effectiveActiveIndex)
             : undefined;
           const cls = [
             "lyrics-scroll__line",
             isActive && "lyrics-scroll__line--active",
             hasWordWipe && "lyrics-scroll__line--word-wipe",
+            isActive && lineStroke === "line" && "lyrics-scroll__line--gradient-stroke",
+            isActive && lineStroke === "solid" && "lyrics-scroll__line--solid-stroke",
             isPast && "lyrics-scroll__line--past",
             !isActive && !isPast && "lyrics-scroll__line--upcoming",
             seekable && "lyrics-scroll__line--seekable",
@@ -1104,6 +1273,7 @@ export function ScrollingLyrics({
               }}
               className={cls}
               data-distance={distance}
+              data-line-stroke={lineStroke}
               role={seekable ? "option" : undefined}
               aria-selected={seekable ? (keyboardActive ? isKeyboardFocused : isActive) : undefined}
               aria-current={isActive ? "true" : undefined}
@@ -1112,12 +1282,18 @@ export function ScrollingLyrics({
               <div className="lyrics-scroll__line-body">
                 {hasWordWipe && line.words ? (
                   <>
-                    <p className="lyrics-scroll__original" aria-hidden="true">
+                    <p
+                      ref={isActive ? activeOriginalRef : undefined}
+                      className="lyrics-scroll__original"
+                      aria-hidden="true"
+                    >
                       <ActiveWordSpans
                         words={line.words}
                         limitFrameRate={variant === "stage"}
                         playbackActive={playbackActive}
                         explicitPositionMs={positionMs}
+                        fontSignature={lyricFontKey}
+                        measureTargetRef={activeOriginalRef}
                       />
                     </p>
                     <p

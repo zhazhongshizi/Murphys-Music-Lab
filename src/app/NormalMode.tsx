@@ -18,6 +18,8 @@ import UpdateSettings from "../features/player/UpdateSettings";
 import MediaCacheSettings from "../features/player/MediaCacheSettings";
 import GameModeSettings from "../features/player/GameModeSettings";
 import { QueueDrawer } from "../features/player/QueueDrawer";
+import { StageLyricsPanel } from "../features/stage/StageLyricsPanel";
+import { useAppearanceContext } from "../features/appearance/AppearanceContext";
 import { ListeningStage } from "../features/stage/ListeningStage";
 import { ImmersiveLyricsView } from "../features/stage/ImmersiveLyricsView";
 import { HeroCoverFlight, type HeroCoverSlot } from "../features/stage/HeroCoverFlight";
@@ -129,6 +131,9 @@ function TopBar({
 interface StageSettingsProps {
   onEnterRhine: () => void;
   onOpenTerminal: () => void;
+  onOpenColorLab: () => void;
+  colorLabOpen: boolean;
+  colorLabFocusToken: number;
   fixtureStatus: FixtureStatus;
   onFixtureStatusChange: (status: FixtureStatus) => void;
   glowIntensity: GlowIntensityLevel;
@@ -150,6 +155,9 @@ interface StageSettingsProps {
 function StageSettings({
   onEnterRhine,
   onOpenTerminal,
+  onOpenColorLab,
+  colorLabOpen,
+  colorLabFocusToken,
   fixtureStatus,
   onFixtureStatusChange,
   glowIntensity,
@@ -169,15 +177,24 @@ function StageSettings({
 }: StageSettingsProps) {
   const nativeMode = usePlayerSelector(selectNativeMode);
   const defaultQuality = usePlayerSelector((snapshot) => snapshot.defaultQuality);
+  const appearance = useAppearanceContext();
   const [qualitySaving, setQualitySaving] = useState(false);
   const [qualitySaveError, setQualitySaveError] = useState(false);
   const [liveSpectrumSaving, setLiveSpectrumSaving] = useState(false);
   const [liveSpectrumSaveError, setLiveSpectrumSaveError] = useState<string | null>(null);
   const menuRootRef = useRef<HTMLDivElement>(null);
+  const appearanceEntryRef = useRef<HTMLButtonElement>(null);
+  const initialFocusTokenRef = useRef(colorLabFocusToken);
 
   useEffect(() => {
+    if (colorLabOpen) return;
+    if (colorLabFocusToken !== initialFocusTokenRef.current) {
+      initialFocusTokenRef.current = colorLabFocusToken;
+      appearanceEntryRef.current?.focus();
+      return;
+    }
     menuRootRef.current?.querySelector<HTMLButtonElement>("button[aria-checked='true']")?.focus();
-  }, []);
+  }, [colorLabOpen, colorLabFocusToken]);
 
   function onMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     const items = Array.from(
@@ -323,6 +340,21 @@ function StageSettings({
             </button>
           ))}
         </div>
+        {appearance ? (
+          <button
+            ref={appearanceEntryRef}
+            className="stage-settings__appearance-entry"
+            onClick={onOpenColorLab}
+            role="menuitem"
+            type="button"
+          >
+            <span>色彩与材质</span>
+            <span className="stage-settings__appearance-meta">
+              <span>{appearance.resolved.statusLabel}</span>
+              <span aria-hidden="true">›</span>
+            </span>
+          </button>
+        ) : null}
         <div className="fixture-menu__divider" role="separator" />
         <span className="section-label" role="presentation">界面模式</span>
         <div role="group" aria-label="界面模式" className="settings-segment settings-segment--3">
@@ -378,6 +410,9 @@ export interface GlowColors {
 
 interface NormalModeProps {
   onEnterRhine: () => void;
+  colorLabOpen?: boolean;
+  colorLabFocusToken?: number;
+  onOpenColorLab?: () => void;
   accountLabel: string;
   setQueueOpen: Dispatch<SetStateAction<boolean>>;
   setAccountOpen: Dispatch<SetStateAction<boolean>>;
@@ -421,6 +456,9 @@ interface NormalModeProps {
 /** Normal-mode presentation. App retains state across mode switches. */
 export function NormalMode({
   onEnterRhine,
+  colorLabOpen = false,
+  colorLabFocusToken = 0,
+  onOpenColorLab,
   accountLabel,
   setQueueOpen,
   setAccountOpen,
@@ -516,12 +554,14 @@ export function NormalMode({
   }, [immersiveOpen, immersiveRendered, reducedMotion]);
 
   const immersiveClosing = !immersiveOpen && immersiveRendered && !reducedMotion;
-  const shellBackgroundedByLyrics = immersiveOpen;
-  const activeCoverSlot: HeroCoverSlot = immersiveOpen
-    ? "lyrics"
-    : baseView === "stage" && !artistNavigation.artist
-      ? "stage"
-      : "dock";
+  const shellBackgroundedByOverlay = immersiveOpen || colorLabOpen;
+  const activeCoverSlot: HeroCoverSlot = colorLabOpen
+    ? "color-lab"
+    : immersiveOpen
+      ? "lyrics"
+      : baseView === "stage" && !artistNavigation.artist
+        ? "stage"
+        : "dock";
   const showStageLayer = baseView === "stage" || exitingBaseView === "stage";
   const showLibraryLayer = baseView === "library" || exitingBaseView === "library";
   const stageExiting = baseView !== "stage" && exitingBaseView === "stage";
@@ -545,7 +585,7 @@ export function NormalMode({
           kind="field"
           paletteKey={glowPaletteKey}
           renderable={staticVisualRenderable}
-          animate={glowMotionActive && !immersiveOpen}
+          animate={glowMotionActive && !immersiveOpen && !colorLabOpen}
           intensity={glowIntensity}
           primaryColor={glowColors.primary}
           vibrantColor={glowColors.vibrant}
@@ -554,9 +594,9 @@ export function NormalMode({
         />
       </div>
       <div
-        aria-hidden={shellBackgroundedByLyrics ? "true" : undefined}
+        aria-hidden={shellBackgroundedByOverlay ? "true" : undefined}
         className="normal-shell-underlay"
-        inert={shellBackgroundedByLyrics || undefined}
+        inert={shellBackgroundedByOverlay || undefined}
       >
         <TopBar
           accountLabel={accountLabel}
@@ -595,6 +635,9 @@ export function NormalMode({
                     settings={!stageExiting && settingsOpen ? <StageSettings
                       onEnterRhine={onEnterRhine}
                       onOpenTerminal={handleEnterTerminal}
+                      onOpenColorLab={() => onOpenColorLab?.()}
+                      colorLabOpen={colorLabOpen}
+                      colorLabFocusToken={colorLabFocusToken}
                       fixtureStatus={fixtureStatus}
                       glowIntensity={glowIntensity}
                       glowMotionEnabled={glowMotionEnabled}
@@ -613,14 +656,14 @@ export function NormalMode({
                       onClose={closeSettings}
                     /> : undefined}
                     liveSpectrumEnabled={liveSpectrumEnabled}
-                    spectrumRenderable={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist}
+                    spectrumRenderable={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist && !colorLabOpen}
                     spectrumPaletteKey={spectrumPaletteKey}
                     glowPaletteKey={glowPaletteKey}
                     glowIntensity={glowIntensity}
                     glowColors={glowColors}
-                    wordMotionEnabled={lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && view === "stage" && !stageExiting}
+                    wordMotionEnabled={lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && view === "stage" && !stageExiting && !colorLabOpen}
                     windowRenderable={staticVisualRenderable}
-                    windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist}
+                    windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist && !colorLabOpen}
                     onEnterImmersiveLyrics={() => {
                       setSettingsOpen(false);
                       setView("lyrics");

@@ -152,6 +152,9 @@ impl ProviderRegistry {
         }
         Ok(s.lifecycle.generation())
     }
+    pub(crate) fn qq_recovering(&self) -> bool {
+        self.qq.as_ref().is_some_and(|q| q.resume_on_demand())
+    }
     pub(crate) fn playback_account(&self, id: OnlineProviderId) -> Option<(u64, String)> {
         if id == OnlineProviderId::Qqmusic {
             return self.qq.as_ref()?.playback_account();

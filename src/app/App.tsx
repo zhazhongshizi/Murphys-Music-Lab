@@ -8,7 +8,7 @@ import {
   useState,
 } from "react";
 
-import { authRecover } from "../backend/authAdapter";
+import { authRecover, authStatus, listenAuthChanges } from "../backend/authAdapter";
 import {
   nativeSetLiveSpectrumEnabled,
   nativeSettingsSnapshot,
@@ -43,7 +43,24 @@ import {
 import {
   useCoverPalette,
   type GlowIntensityLevel,
+  type ImmersiveLyricTheme,
 } from "../features/stage/coverPalette";
+import { AppearanceContext } from "../features/appearance/AppearanceContext";
+import { ColorLab } from "../features/appearance/ColorLab";
+import {
+  readAppearancePreferences,
+  writeAppearancePreferences,
+} from "../features/appearance/appearancePreferences";
+import {
+  getLyricFonts,
+  resolveLyricFontStyle,
+  stripLyricFonts,
+} from "../features/appearance/lyricFonts";
+import { ensureCommittedCustomFontsLoaded } from "../features/appearance/customFontLoader";
+import { resolveAppearance } from "../features/appearance/resolveAppearance";
+import { extractMonetSeedAsync } from "../features/appearance/monetSeedRunner";
+import type { AppearanceV1 } from "../features/appearance/types";
+import "../features/appearance/appearance.css";
 import type { FixtureStatus } from "../features/status/PublicState";
 import { TerminalMiniMode } from "../features/terminal/TerminalMiniMode";
 import { ModeLoadBoundary } from "./ModeLoadBoundary";
@@ -135,6 +152,22 @@ function readStageWordSweepEnabled(): boolean {
   }
 }
 
+function readImmersiveLyricThemeSnapshot(): ImmersiveLyricTheme {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem("qqmusic_immersive_lyric_theme") : null;
+    if (raw === "light" || raw === "dark" || raw === "auto") return raw;
+  } catch {
+    // Ignore storage read errors.
+  }
+  return "light";
+}
+
+function readMediaFlag(query: string): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    ? Boolean(window.matchMedia(query).matches)
+    : false;
+}
+
 export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = () => {
@@ -145,12 +178,20 @@ export function App() {
   const [lyricMotionEnabled, setLyricMotionEnabled] = useState<boolean>(readLyricMotionEnabled);
   const [stageWordSweepEnabled, setStageWordSweepEnabled] = useState<boolean>(readStageWordSweepEnabled);
   const [gameModeActive, setGameModeActive] = useState<boolean>(getGameModeEnabledSnapshot);
+  const [committedAppearance, setCommittedAppearance] = useState<AppearanceV1>(readAppearancePreferences);
+  const [colorLabOpen, setColorLabOpen] = useState(false);
+  const [colorLabRendered, setColorLabRendered] = useState(false);
+  const [colorLabInitialScene, setColorLabInitialScene] = useState<"stage" | "rhine">("stage");
+  const [colorLabFocusToken, setColorLabFocusToken] = useState(0);
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => readMediaFlag("(prefers-reduced-motion: reduce)"));
+  const [forcedColors, setForcedColors] = useState<boolean>(() => readMediaFlag("(forced-colors: active)"));
   const [view, setView] = useState<AppView>("stage");
   const [librarySection, setLibrarySection] = useState<LibrarySection>("discover");
   const [queueOpen, setQueueOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [authSnapshot, setAuthSnapshot] = useState<AuthSnapshot>({ state: "signedOut" });
   const [authRecovering, setAuthRecovering] = useState(true);
+  const authRevision = useRef(0);
   useAccountLikes(authSnapshot, authRecovering);
   const [uiMode, setUiMode] = useState<UiMode>(readUiMode);
   const [fixtureStatus, setFixtureStatus] = useState<FixtureStatus>("normal");
@@ -194,15 +235,157 @@ export function App() {
   const currentTrack = usePlayerSelector(getCurrentTrack);
   const isPlaying = usePlayerSelector(selectIsPlaying);
   const nativeMode = usePlayerSelector(selectNativeMode);
-  const { palette, style: coverPaletteStyle } = useCoverPalette(
+  const monetExtractionNeeded = committedAppearance.mode === "monet" || colorLabOpen;
+  const { palette, analysisState, style: coverPaletteStyle } = useCoverPalette(
     currentTrack,
     glowIntensity,
-    { enabled: staticVisualRenderable },
+    {
+      enabled: staticVisualRenderable,
+      trackPending: committedAppearance.mode !== "fixed" || committedAppearance.lyricSource === "cover" || colorLabOpen,
+      monetExtractor: monetExtractionNeeded ? extractMonetSeedAsync : undefined,
+    },
   );
-  const glowPaletteKey = useMemo(() => JSON.stringify(coverPaletteStyle), [coverPaletteStyle]);
-  const coverTone = uiMode === "normal" && view === "stage" && currentTrack
-    ? palette.tone
-    : "dark";
+  const immersiveThemeSnapshot = view === "lyrics" || settingsOpen || colorLabOpen ? readImmersiveLyricThemeSnapshot() : "light";
+  const colorPreferences = useMemo(
+    () => stripLyricFonts(committedAppearance),
+    [
+      committedAppearance.mode,
+      committedAppearance.monetStyle,
+      committedAppearance.fixedId,
+      committedAppearance.frozenStops,
+      committedAppearance.stageTone,
+      committedAppearance.material,
+      committedAppearance.strength,
+      committedAppearance.lyricSource,
+      committedAppearance.lyricId,
+      committedAppearance.stageStroke,
+      committedAppearance.immersiveStroke,
+    ],
+  );
+  const resolvedLyricFonts = useMemo(
+    () => resolveLyricFontStyle(getLyricFonts(committedAppearance)),
+    [committedAppearance.lyricFonts],
+  );
+  useEffect(() => {
+    void ensureCommittedCustomFontsLoaded(getLyricFonts(committedAppearance));
+  }, [committedAppearance.lyricFonts]);
+  const resolvedAppearance = useMemo(
+    () =>
+      resolveAppearance({
+        preferences: colorPreferences,
+        nativePalette: palette,
+        coverAnalysis: analysisState,
+        view,
+        uiMode,
+        immersiveTheme: immersiveThemeSnapshot,
+        hasTrack: currentTrack !== null,
+        glowIntensity,
+        lyricMotionEnabled,
+        stageWordSweepEnabled,
+        gameModeActive,
+        reducedMotion,
+        forcedColors,
+      }),
+    [
+      colorPreferences,
+      palette,
+      analysisState,
+      view,
+      uiMode,
+      immersiveThemeSnapshot,
+      currentTrack,
+      glowIntensity,
+      lyricMotionEnabled,
+      stageWordSweepEnabled,
+      gameModeActive,
+      reducedMotion,
+      forcedColors,
+    ],
+  );
+  const glowPaletteKey = resolvedAppearance.glowPaletteKey;
+  const coverTone = uiMode === "normal" ? resolvedAppearance.stageTone : "dark";
+
+  const openColorLab = useCallback((scene: "stage" | "rhine") => {
+    setColorLabInitialScene(scene);
+    setColorLabOpen(true);
+    setColorLabRendered(true);
+  }, []);
+
+  const closeColorLab = useCallback(() => {
+    setColorLabOpen(false);
+    setColorLabFocusToken((token) => token + 1);
+  }, []);
+
+  useEffect(() => {
+    if (colorLabOpen || !colorLabRendered) return undefined;
+    if (reducedMotion) {
+      setColorLabRendered(false);
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setColorLabRendered(false), 260);
+    return () => window.clearTimeout(timer);
+  }, [colorLabOpen, colorLabRendered, reducedMotion]);
+
+  const colorLabClosing = !colorLabOpen && colorLabRendered && !reducedMotion;
+
+  const commitAppearance = useCallback((next: AppearanceV1) => {
+    setCommittedAppearance(next);
+    return writeAppearancePreferences(next);
+  }, []);
+
+  const retryPersistAppearance = useCallback((prefs: AppearanceV1) => {
+    return writeAppearancePreferences(prefs);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const motionMedia = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const contrastMedia = window.matchMedia("(forced-colors: active)");
+    const syncMotion = () => setReducedMotion(motionMedia.matches);
+    const syncContrast = () => setForcedColors(contrastMedia.matches);
+    motionMedia.addEventListener?.("change", syncMotion);
+    contrastMedia.addEventListener?.("change", syncContrast);
+    return () => {
+      motionMedia.removeEventListener?.("change", syncMotion);
+      contrastMedia.removeEventListener?.("change", syncContrast);
+    };
+  }, []);
+
+  const appearanceContextValue = useMemo(
+    () => ({
+      committed: committedAppearance,
+      resolved: resolvedAppearance,
+      nativePalette: palette,
+      coverAnalysis: analysisState,
+      glowIntensity,
+      immersiveTheme: immersiveThemeSnapshot,
+      lyricMotionEnabled,
+      stageWordSweepEnabled,
+      gameModeActive,
+      reducedMotion,
+      forcedColors,
+      lyricFontStyle: resolvedLyricFonts.style,
+      lyricFontKey: resolvedLyricFonts.fontKey,
+      commitAppearance,
+      retryPersistAppearance,
+    }),
+    [
+      committedAppearance,
+      resolvedAppearance,
+      palette,
+      analysisState,
+      glowIntensity,
+      immersiveThemeSnapshot,
+      lyricMotionEnabled,
+      stageWordSweepEnabled,
+      gameModeActive,
+      reducedMotion,
+      forcedColors,
+      resolvedLyricFonts,
+      commitAppearance,
+      retryPersistAppearance,
+    ],
+  );
 
   const enqueueWindowTransition = useCallback((transition: () => Promise<void>) => {
     const next = windowTransitionRef.current.then(transition, transition);
@@ -211,6 +394,8 @@ export function App() {
 
   const handleEnterTerminal = useCallback(() => {
     if (uiModeIntentRef.current === "terminal") return;
+    setColorLabOpen(false);
+    setColorLabRendered(false);
     uiModeIntentRef.current = "terminal";
     enqueueWindowTransition(async () => {
       const transition = await windowEnterMiniMode();
@@ -427,24 +612,42 @@ export function App() {
 
   useEffect(() => {
     let mounted = true;
-    void authRecover().then(
-      (snapshot) => {
-        if (mounted) {
-          setAuthSnapshot(snapshot);
-          setAuthRecovering(false);
-        }
-      },
-      () => {
-        if (mounted) {
-          setAuthSnapshot({ state: "unavailable" });
-          setAuthRecovering(false);
-        }
-      },
-    );
+    let unlisten = () => {};
+    function read(source: () => Promise<AuthSnapshot>) {
+      const revision = ++authRevision.current;
+      void source().catch(() => ({ state: "unavailable" } as const)).then(snapshot => {
+        if (!mounted || revision !== authRevision.current) return;
+        setAuthSnapshot(snapshot);
+        setAuthRecovering(false);
+      });
+    }
+    const sync = () => read(authStatus);
+    void listenAuthChanges(sync).then(stop => {
+      if (mounted) unlisten = stop;
+      else stop();
+    }).catch(() => undefined);
+    read(authRecover);
     return () => {
       mounted = false;
+      unlisten();
     };
   }, []);
+
+  useEffect(() => {
+    if (authSnapshot.state !== "unavailable" || authRecovering) return;
+    function resume() {
+      const revision = ++authRevision.current;
+      void authStatus().then(snapshot => {
+        if (revision === authRevision.current) setAuthSnapshot(snapshot);
+      }).catch(() => undefined);
+    }
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", resume);
+    };
+  }, [authSnapshot.state, authRecovering]);
 
   useEffect(() => {
     let disposed = false;
@@ -492,7 +695,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (uiMode !== "normal") return;
+    if (uiMode !== "normal" || colorLabOpen) return;
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -532,7 +735,7 @@ export function App() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [uiMode, queueOpen, view]);
+  }, [uiMode, colorLabOpen, queueOpen, view]);
 
   function navigateToLibrary(section: LibrarySection) {
     setLibrarySection(section);
@@ -558,21 +761,14 @@ export function App() {
     windowRenderable &&
     windowFocused &&
     (glowIntensity === "standard" || glowIntensity === "enhanced");
-  const glowColors = useMemo(
-    () => ({
-      primary: palette.primary,
-      vibrant: palette.vibrant,
-      ambient: palette.ambient,
-      top: palette.top,
-    }),
-    [palette.primary, palette.vibrant, palette.ambient, palette.top],
-  );
+  const glowColors = resolvedAppearance.glowColors;
 
   const spectrumStageActive = liveSpectrumEnabled &&
     windowRenderable &&
     windowFocused &&
     uiMode === "normal" &&
     view === "stage" &&
+    !colorLabOpen &&
     currentTrack !== null &&
     nativeMode &&
     fixtureStatus === "normal" &&
@@ -580,12 +776,15 @@ export function App() {
 
   return (
     <DesktopProviders>
+    <AppearanceContext.Provider value={appearanceContextValue}>
     <NativePlayerBridge renderable={windowRenderability} focused={windowFocused} />
     <SpectrumBridge active={spectrumStageActive} />
     <UpdateNotice />
     <div
       aria-hidden={accountOpen ? "true" : undefined}
       className={uiMode === "terminal" ? "app-shell app-shell--terminal" : uiMode === "rhine" ? "app-shell app-shell--rhine" : "app-shell app-shell--normal"}
+      data-desktop-shell={uiMode === "normal" ? "true" : undefined}
+      data-album-theme={uiMode === "normal" ? (resolvedAppearance.themeActive ? "custom" : "native") : undefined}
       data-cover-tone={coverTone}
       data-view={view}
       data-glow-intensity={glowIntensity}
@@ -594,17 +793,29 @@ export function App() {
       data-window-renderable={windowRenderable ? "true" : "false"}
       data-window-focused={windowFocused ? "true" : "false"}
       inert={accountOpen ? true : undefined}
-      style={coverPaletteStyle}
+      style={uiMode === "terminal" ? coverPaletteStyle : resolvedAppearance.shellStyle}
     >
       {uiMode === "terminal" ? (
         <TerminalMiniMode onExit={handleExitTerminal} />
       ) : uiMode === "rhine" ? (
         <ModeLoadBoundary onExit={handleExitRhine}><Suspense fallback={<div role="status">正在载入莱茵界面…<button onClick={handleExitRhine}>返回主界面</button></div>}>
-          <RhineMode auth={authSnapshot} authRecovering={authRecovering} active={windowRenderable && windowFocused && !accountOpen} onExit={handleExitRhine} onAccount={() => setAccountOpen(true)} />
+          <RhineMode
+            auth={authSnapshot}
+            authRecovering={authRecovering}
+            active={windowRenderable && windowFocused && !accountOpen && !colorLabOpen}
+            colorLabOpen={colorLabOpen}
+            colorLabFocusToken={colorLabFocusToken}
+            onOpenColorLab={() => openColorLab("rhine")}
+            onExit={handleExitRhine}
+            onAccount={() => setAccountOpen(true)}
+          />
         </Suspense></ModeLoadBoundary>
       ) : (
         <NormalMode
           onEnterRhine={handleEnterRhine}
+          colorLabOpen={colorLabOpen}
+          colorLabFocusToken={colorLabFocusToken}
+          onOpenColorLab={() => openColorLab("stage")}
           accountLabel={accountLabel}
           setQueueOpen={setQueueOpen}
           setAccountOpen={setAccountOpen}
@@ -642,18 +853,33 @@ export function App() {
           queueOpen={queueOpen}
           handlePublicStateAction={handlePublicStateAction}
           glowPaletteKey={glowPaletteKey}
-          spectrumPaletteKey={`${palette.primary}:${palette.surface.onSurface}`}
+          spectrumPaletteKey={resolvedAppearance.spectrumPaletteKey}
         />
       )}
+      {(colorLabOpen || colorLabClosing) && uiMode !== "terminal" ? (
+        <ColorLab
+          initialScene={colorLabInitialScene}
+          closing={colorLabClosing}
+          windowRenderable={staticVisualRenderable}
+          windowFocused={windowFocused}
+          onClose={closeColorLab}
+          onCommitted={closeColorLab}
+        />
+      ) : null}
     </div>
     {accountOpen ? (
       <DesktopAccountDialog
         auth={authSnapshot}
-        onAuthChange={setAuthSnapshot}
+        onAuthChange={snapshot => {
+          authRevision.current += 1;
+          setAuthSnapshot(snapshot);
+          setAuthRecovering(false);
+        }}
         onClose={() => setAccountOpen(false)}
         variant={uiMode === "rhine" ? "rhine" : "default"}
       />
     ) : null}
+    </AppearanceContext.Provider>
     </DesktopProviders>
   );
 }

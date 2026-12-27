@@ -1,5 +1,6 @@
 // API shapes: BBPlayer @ e2e7f52759ad8c79f54ab28021b43df473f849ed.
 // Exact source/permission notice: reference/ and README.md. No mobile runtime.
+import { RequestScheduler } from '../shared/scheduler.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import QRCode from 'qrcode';
@@ -77,7 +78,7 @@ export class BilibiliProvider {
   constructor(transport = new Transport(), { now = () => Date.now(), linkFetch } = {}) {
     this.transport = transport; this.now = now; this.linkFetch = linkFetch;
     this.account = null; this.session = null; this.keys = null; this.epoch = 0;
-    this.inflight = new Map(); this.tail = Promise.resolve(); this.blocked = null;
+    this.inflight = new Map(); this.scheduler = new RequestScheduler(); this.blocked = null;
   }
   async nav() {
     const d = await this.transport.api('/x/web-interface/nav');
@@ -107,7 +108,7 @@ export class BilibiliProvider {
     if (key && this.inflight.has(key)) return this.inflight.get(key);
     if(method==='auth.logout')this.epoch++;
     const epoch=this.epoch,account=this.account?.id;
-    const job = this.tail.then(async () => {
+    const job = this.scheduler.enqueue(method, readonly, async () => {
       if (this.blocked && method !== 'auth.logout') throw this.blocked;
       try { return ['library.addItems','library.removeItems'].includes(method)?await this.write(method,p,epoch,account):method==='library.verify'?await this.write(p.method,p.params,epoch,account,true):await this.perform(method, p); }
       catch (e) {
@@ -115,7 +116,6 @@ export class BilibiliProvider {
         throw e;
       }
     });
-    this.tail = job.catch(() => {});
     if (key) { this.inflight.set(key, job); job.finally(() => this.inflight.delete(key)).catch(() => {}); }
     return job;
   }
@@ -146,6 +146,7 @@ export class BilibiliProvider {
     return new Set(rows.filter(x=>x.type===2).map(x=>id(x.id)));
   }
   async write(method,p,epoch,account,verifyOnly=false) {
+    this.scheduler.page = null;
     const ctx=writeContext(this,epoch,account,fail);ctx.check();
     if(!Array.isArray(p.items)||!p.items.length||p.items.length>100||p.items.some(x=>x.kind!=='video'))fail('invalid_params');
     if((await this.nav()).id!==account)fail('credential_invalid');ctx.check();
@@ -210,6 +211,7 @@ export class BilibiliProvider {
     }
     if (method === 'auth.logout') {
       // Local sign-out only; no silent refresh, no upstream write endpoint.
+      this.scheduler.page = null;
       this.transport.reset(); this.account = null; this.session = null; this.keys = null;
       this.blocked = null; this.epoch++; this.inflight.clear(); return { upstreamRevoked: false };
     }
@@ -262,15 +264,34 @@ export class BilibiliProvider {
     if (method === 'video.parts' || method === 'playback.resolve') {
       const b = method === 'video.parts' ? p.bvid : p.track?.bvid;
       if (!BV.test(b) || (method === 'playback.resolve' && p.track?.kind !== 'videoPart')) fail('invalid_params');
-      const d = await this.view({ bvid: b }); if (d.bvid !== b) fail('upstream_schema_changed');
-      const pages = array(await this.transport.api('/x/player/pagelist', { bvid: b }, 'video'));
-      if (!pages.length || pages.length > 10000) fail('media_unavailable');
-      const tracks = pages.map((part, index) => ({ ref: { kind: 'videoPart', bvid: b, cid: id(part.cid) },
-        title: str(pages.length === 1 ? d.title : part.part), artist: str(d.owner?.name), creatorKind: 'uploader', album: str(d.title),
-        durationMs: duration(part.duration), coverUrl: videoCover(d.pic), availability: 'unknown',
-        video: { title: str(d.title), partTitle: str(part.part), partNumber: int(part.page ?? index + 1, 10000) } }));
-      if (new Set(tracks.map(t => t.ref.cid)).size !== tracks.length || tracks.some((t, i) => t.video.partNumber !== i + 1)) fail('upstream_schema_changed');
-      if (method === 'video.parts') return { ...paged(tracks, page, pageSize), bvid: b };
+      // Reuse only consecutive pages. Refreshes and playback fetch fresh metadata.
+      const key = JSON.stringify([this.epoch, this.account.id, this.readRevision, method, b, pageSize]);
+      const prior = this.scheduler.page;
+      const now = this.now();
+      let tracks;
+      if (page > 1 && prior?.key === key && prior.next === page && now < prior.expires) {
+        tracks = prior.items;
+      } else {
+        if (method === 'video.parts') this.scheduler.page = null;
+        const d = await this.view({ bvid: b }); if (d.bvid !== b) fail('upstream_schema_changed');
+        const pages = array(await this.transport.api('/x/player/pagelist', { bvid: b }, 'video'));
+        if (!pages.length || pages.length > 10000) fail('media_unavailable');
+        const artist = str(d.owner?.name), album = str(d.title), coverUrl = videoCover(d.pic);
+        tracks = pages.map((part, index) => {
+          const partTitle = str(part.part);
+          return { ref: { kind: 'videoPart', bvid: b, cid: id(part.cid) },
+            title: pages.length === 1 ? album : partTitle, artist, creatorKind: 'uploader', album,
+            durationMs: duration(part.duration), coverUrl, availability: 'unknown',
+            video: { title: album, partTitle, partNumber: int(part.page ?? index + 1, 10000) } };
+        });
+        if (new Set(tracks.map(t => t.ref.cid)).size !== tracks.length || tracks.some((t, i) => t.video.partNumber !== i + 1)) fail('upstream_schema_changed');
+      }
+      if (method === 'video.parts') {
+        this.scheduler.page = page * pageSize < tracks.length
+          ? { key, items: tracks, next: page + 1, expires: prior?.items === tracks ? prior.expires : now + 15000 }
+          : null;
+        return { ...paged(tracks, page, pageSize), bvid: b };
+      }
       const track = tracks.find(t => t.ref.cid === p.track.cid); if (!track) fail('media_unavailable');
       const play = await this.signed('/x/player/wbi/playurl', { bvid: b, cid: track.ref.cid, fnval: '16', fnver: '0', fourk: '0' }, 'video');
       let audio; try { audio = selectAacCandidates(play); } catch(e) { fail(e.message === 'upstream_schema_changed' ? 'upstream_schema_changed' : 'unsupported_media'); }

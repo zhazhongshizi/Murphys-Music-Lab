@@ -1,3 +1,8 @@
+mod advance;
+mod recovery;
+use recovery::*;
+mod loading;
+
 use std::{
     collections::HashSet,
     sync::{
@@ -29,6 +34,7 @@ const AUTO_ADVANCE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const FAILED_TRACK_SKIP_DELAY: Duration = Duration::from_millis(1200);
 
 mod radar;
+mod stall;
 pub use radar::RadarError;
 pub(crate) use radar::RadarSeed;
 
@@ -148,6 +154,7 @@ pub struct PlaybackSession {
     handled_ended_generation: Mutex<Option<u64>>,
     handled_failed_generation: Mutex<Option<u64>>,
     refreshed_provider_intent: Mutex<Option<u64>>,
+    refreshing_intent: AtomicU64,
     invalidated_provider_intents:
         Mutex<std::collections::HashMap<crate::multi_provider::ProviderId, u64>>,
     auto_advance_retry: Mutex<Option<AutoAdvanceRetry>>,
@@ -346,6 +353,7 @@ impl PlaybackSession {
             handled_ended_generation: Mutex::new(None),
             handled_failed_generation: Mutex::new(None),
             refreshed_provider_intent: Mutex::new(None),
+            refreshing_intent: AtomicU64::new(0),
             invalidated_provider_intents: Mutex::new(std::collections::HashMap::new()),
             auto_advance_retry: Mutex::new(None),
             failed_tracks: Mutex::new(FailedTracks::default()),
@@ -682,7 +690,7 @@ impl PlaybackSession {
         )
     }
 
-    fn observe_shuffle_listening(&self) {
+    fn observe_shuffle_listening(&self) -> PlayerSnapshot {
         // Serialize native position sampling with explicit seek rebasing.
         let mut stats = self
             .listening_stats
@@ -704,6 +712,7 @@ impl PlaybackSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .observe(&snapshot, Instant::now());
         stats.observe(&snapshot, now, &self.queue.persistence);
+        snapshot
     }
 
     pub fn personal_library(
@@ -795,9 +804,10 @@ impl PlaybackSession {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 stats.flush(db);
-                let mut report = db.listening_report_since(since_ms).map_err(error)?;
-                report["storageAvailable"] = serde_json::json!(stats.storage_available);
+                let available = stats.storage_available;
                 drop(stats);
+                let mut report = db.listening_report_since(since_ms).map_err(error)?;
+                report["storageAvailable"] = serde_json::json!(available);
                 let snapshot = self.snapshot();
                 let mut last_plays: std::collections::HashMap<String, u64> = self
                     .queue
@@ -944,6 +954,23 @@ impl PlaybackSession {
         }
     }
 
+    // Remote needs identity and one cover key, never native position or a queue clone.
+    pub(crate) fn remote_track(&self, generation: u64, id: &str, current_only: bool)
+        -> Result<Option<String>, ()>
+    {
+        let _guard = self.operation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let player = self.playback.cached_snapshot();
+        if player.generation != generation { return Err(()); }
+        self.queue.with_view(|queue| {
+            if current_only {
+                let current = player.current_track.as_ref().map(|t| t.id.as_str())
+                    .or_else(|| queue.selected_index.and_then(|i| queue.items.get(i)).map(|t| t.id.as_str()));
+                return (current == Some(id)).then_some(None).ok_or(());
+            }
+            queue.items.iter().find(|t| t.id == id).map(|t| t.cover_cache_key.clone()).ok_or(())
+        })
+    }
+
     pub fn snapshot_update(&self, known_queue_generation: Option<u64>) -> PlaybackSessionUpdate {
         let _operation = self
             .operation
@@ -1034,20 +1061,25 @@ impl PlaybackSession {
         self.play_selected(intent, track, quality)
     }
 
+    fn select_next(&self, player: &PlayerSnapshot, direction: Option<i8>)
+        -> Result<Option<QueueTrack>, PlaybackSessionError>
+    {
+        let mode = *self.mode.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.queue.select_with(|queue| {
+            self.next_index(PlaybackOrder { player, queue, mode }, direction)
+        }).map_err(PlaybackSessionError::Queue)
+    }
+
     pub fn next(&self) -> Result<Option<SessionPlayResult>, PlaybackSessionError> {
         let prepared = {
             let _operation = self
                 .operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = self.snapshot_unlocked();
-            let Some(index) = self.next_index((&snapshot).into(), Some(1)) else {
+            let player = self.player_snapshot_with_pending_seek();
+            let Some(track) = self.select_next(&player, Some(1))? else {
                 return Ok(None);
             };
-            let track = self
-                .queue
-                .select(index)
-                .map_err(PlaybackSessionError::Queue)?;
             (self.new_play_intent(), track)
         };
         self.play_selected(prepared.0, prepared.1, PlaybackQuality::Auto)
@@ -1089,20 +1121,16 @@ impl PlaybackSession {
                 .operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = self.snapshot_unlocked();
-            if snapshot.player.position_ms > 5_000 && snapshot.player.current_track.is_some() {
+            let player = self.player_snapshot_with_pending_seek();
+            if player.position_ms > 5_000 && player.current_track.is_some() {
                 self.playback
                     .seek(0)
                     .map_err(PlaybackSessionError::Playback)?;
                 return Ok(None);
             }
-            let Some(index) = self.next_index((&snapshot).into(), Some(-1)) else {
+            let Some(track) = self.select_next(&player, Some(-1))? else {
                 return Ok(None);
             };
-            let track = self
-                .queue
-                .select(index)
-                .map_err(PlaybackSessionError::Queue)?;
             (self.new_play_intent(), track)
         };
         self.play_selected(prepared.0, prepared.1, PlaybackQuality::Auto)
@@ -1120,23 +1148,10 @@ impl PlaybackSession {
                 .operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = self.snapshot_unlocked();
-            let Some(current_track) = snapshot.player.current_track.as_ref() else {
-                return Err(PlaybackSessionError::Playback(
-                    PlaybackError::InvalidRequest,
-                ));
-            };
-            let Some(track) = snapshot
-                .queue
-                .items
-                .iter()
-                .find(|track| track.id == current_track.id)
-                .cloned()
-            else {
-                return Err(PlaybackSessionError::Playback(
-                    PlaybackError::InvalidRequest,
-                ));
-            };
+            let player = self.player_snapshot_with_pending_seek();
+            let track = player.current_track.as_ref()
+                .and_then(|current| self.queue.track(&current.id))
+                .ok_or(PlaybackSessionError::Playback(PlaybackError::InvalidRequest))?;
             // Loading alone does not imply autoplay when a previous reload began paused.
             let resume_play = self
                 .resume_transport
@@ -1144,15 +1159,15 @@ impl PlaybackSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .map(|(_, playing)| playing)
                 .unwrap_or(matches!(
-                    snapshot.player.state,
+                    player.state,
                     PlayerState::Playing | PlayerState::Loading
                 ));
             let position_ms = self
                 .pending_resume
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .filter(|pending| pending.generation == snapshot.player.generation)
-                .map_or(snapshot.player.position_ms, |pending| pending.position_ms);
+                .filter(|pending| pending.generation == player.generation)
+                .map_or(player.position_ms, |pending| pending.position_ms);
             let intent = self.new_play_intent();
             *self
                 .resume_transport
@@ -1170,155 +1185,12 @@ impl PlaybackSession {
         )
     }
 
-    pub fn advance_if_ended(&self) -> Result<Option<SessionPlayResult>, PlaybackSessionError> {
-        let recovering = {
-            let failed = self
-                .failed_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            failed.pending.is_some() || failed.resolving
-        };
-        if recovering {
-            return Ok(None);
-        }
-        if self.playback.cached_snapshot().state != PlayerState::Ended {
-            return Ok(None);
-        }
-        let (intent, track, ended_generation, attempt) = {
-            let _operation = self
-                .operation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = self.snapshot_unlocked();
-            if snapshot.player.state != PlayerState::Ended {
-                return Ok(None);
-            }
-            let generation = snapshot.player.generation;
-            let handled = self
-                .handled_ended_generation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *handled == Some(generation) {
-                return Ok(None);
-            }
-            let retry_guard = self
-                .auto_advance_retry
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let now = Instant::now();
-            let attempt = match *retry_guard {
-                Some(retry) if retry.generation == generation => {
-                    if now < retry.next_retry_at {
-                        return Ok(None);
-                    }
-                    retry.attempts
-                }
-                _ => 1,
-            };
-            let Some(index) = self.next_index((&snapshot).into(), None) else {
-                drop(handled);
-                drop(retry_guard);
-                let mut handled = self
-                    .handled_ended_generation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *handled = Some(generation);
-                return Ok(None);
-            };
-            let track = self
-                .queue
-                .select(index)
-                .map_err(PlaybackSessionError::Queue)?;
-            drop(handled);
-            drop(retry_guard);
-            (self.new_play_intent(), track, generation, attempt)
-        };
-
-        crate::file_logging::natural_advance(ended_generation, self.playback.smooth_enabled(), self.playback.preload_enabled());
-        match self.play_selected(intent, track, PlaybackQuality::Auto) {
-            Ok(result) => {
-                let mut handled = self
-                    .handled_ended_generation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *handled = Some(ended_generation);
-                let mut retry_guard = self
-                    .auto_advance_retry
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *retry_guard = None;
-                Ok(Some(result))
-            }
-            Err(error) => {
-                if self.skip_notice().is_some() {
-                    *self
-                        .handled_ended_generation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(ended_generation);
-                    return Err(error);
-                }
-                let is_transient = playback_session_error_is_transient(&error);
-                if is_transient && attempt < 3 {
-                    let delay = if attempt == 1 {
-                        Duration::from_millis(750)
-                    } else {
-                        Duration::from_millis(1500)
-                    };
-                    let mut retry_guard = self
-                        .auto_advance_retry
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *retry_guard = Some(AutoAdvanceRetry {
-                        generation: ended_generation,
-                        attempts: attempt + 1,
-                        next_retry_at: Instant::now() + delay,
-                    });
-                    eprintln!("playback_auto_advance_retry");
-                    crate::file_logging::event("playback_auto_advance_retry");
-                } else {
-                    let mut handled = self
-                        .handled_ended_generation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *handled = Some(ended_generation);
-                    let mut retry_guard = self
-                        .auto_advance_retry
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    *retry_guard = None;
-                    if is_transient && attempt >= 3 {
-                        eprintln!("playback_auto_advance_exhausted");
-                        crate::file_logging::event("playback_auto_advance_exhausted");
-                    }
-                }
-                Err(error)
-            }
-        }
-    }
-
-    pub fn start_auto_advance_worker(session: &Arc<Self>) {
-        let mut worker = session
-            .auto_worker
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if worker.is_some() {
-            return;
-        }
-        let weak = Arc::downgrade(session);
-        let stop = Arc::clone(&session.auto_worker_stop);
-        *worker = thread::Builder::new()
-            .name("qqmusic-auto-advance".to_owned())
-            .spawn(move || auto_advance_loop(weak, stop))
-            .ok();
-    }
-
     pub fn play(&self) -> Result<PlayerSnapshot, PlaybackSessionError> {
         let _operation = self
             .operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.play_unlocked()
+        self.play_under_guard(_operation)
     }
 
     pub(crate) fn toggle_playback(&self) -> Result<PlayerSnapshot, PlaybackSessionError> {
@@ -1327,36 +1199,31 @@ impl PlaybackSession {
                 .operation
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let snapshot = self.snapshot_unlocked();
+            let player = self.player_snapshot_with_pending_seek();
             if matches!(
-                snapshot.player.state,
+                player.state,
                 crate::player::PlayerState::Playing | crate::player::PlayerState::Loading
             ) {
                 return self.pause_unlocked();
             }
-            if snapshot.player.current_track.is_some()
+            if player.current_track.is_some()
                 && !matches!(
-                    snapshot.player.state,
+                    player.state,
                     crate::player::PlayerState::Idle | crate::player::PlayerState::Failed
                 )
             {
-                return self.play_unlocked();
+                return self.play_under_guard(_operation);
             }
-            if snapshot.queue.items.is_empty() {
-                return Ok(snapshot.player);
-            }
-            let index = snapshot.queue.selected_index.unwrap_or(0);
-            let track = self
-                .queue
-                .select(index)
-                .map_err(PlaybackSessionError::Queue)?;
+            let Some(track) = self.queue.select_with(|q| q.selected_index
+                .or_else(|| (!q.items.is_empty()).then_some(0)))
+                .map_err(PlaybackSessionError::Queue)? else { return Ok(player) };
             (self.new_play_intent(), track)
         };
-        self.play_selected(intent, track, PlaybackQuality::Auto)?;
-        Ok(self.snapshot().player)
+        self.load_selected(intent, &track, PlaybackQuality::Auto, None, true, true)?;
+        Ok(self.player_after_load())
     }
 
-    fn play_unlocked(&self) -> Result<PlayerSnapshot, PlaybackSessionError> {
+    fn play_under_guard(&self, guard: std::sync::MutexGuard<'_, ()>) -> Result<PlayerSnapshot, PlaybackSessionError> {
         if self.playback.source_account_invalid() {
             self.stop_player_locked()?;
             return Err(PlaybackSessionError::Playback(
@@ -1364,44 +1231,7 @@ impl PlaybackSession {
             ));
         }
         if self.playback.media_expired() {
-            let snapshot = self.playback.snapshot();
-            let intent = self.play_intent.load(Ordering::SeqCst);
-            let current = snapshot
-                .current_track
-                .ok_or(PlaybackSessionError::Playback(PlaybackError::Unavailable))?;
-            let track = self
-                .queue
-                .snapshot()
-                .items
-                .into_iter()
-                .find(|t| t.id == current.id)
-                .ok_or(PlaybackSessionError::Playback(PlaybackError::Unavailable))?;
-            let quality = self.requested_quality().unwrap_or(PlaybackQuality::Auto);
-            let mut refreshed = self
-                .refreshed_provider_intent
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if *refreshed == Some(intent) {
-                drop(refreshed);
-                self.schedule_failed_track(intent, &track);
-                return Err(PlaybackSessionError::Playback(PlaybackError::Unavailable));
-            }
-            *refreshed = Some(intent);
-            drop(refreshed);
-            let result = self.play_selected_with_resume_locked(
-                intent,
-                track.clone(),
-                quality,
-                Some(snapshot.position_ms),
-                false,
-                true,
-            );
-            if let Err(err) = &result {
-                if !song_cannot_play(err) && *err != PlaybackSessionError::Superseded {
-                    self.schedule_failed_track(intent, &track);
-                }
-            }
-            return Ok(result?.playback.player);
+            return self.refresh_expired_source(guard);
         }
         let snapshot = self
             .playback
@@ -1536,7 +1366,7 @@ impl PlaybackSession {
 
     /// Deletes one managed local track and coordinates its queue/session state.
     /// The operation lock spans stop, tombstone preparation, queue persistence,
-    /// rollback/commit, and any adjusted auto-play attempt.
+    /// and rollback/commit. Resolve any successor outside the operation lock.
     pub fn delete_local_track(
         &self,
         track_id: &str,
@@ -1553,17 +1383,8 @@ impl PlaybackSession {
             .operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = self.snapshot_unlocked();
-        let queue_index = before
-            .queue
-            .items
-            .iter()
-            .position(|track| track.id == track_id);
-        let current = before
-            .player
-            .current_track
-            .as_ref()
-            .is_some_and(|track| track.id == track_id);
+        let current = self.playback.cached_snapshot().current_track
+            .as_ref().is_some_and(|track| track.id == track_id);
 
         if current {
             self.new_play_intent();
@@ -1573,48 +1394,32 @@ impl PlaybackSession {
         let deletion = local_music
             .prepare_delete(track_id)
             .map_err(PlaybackSessionError::LocalMusic)?;
-        let queue_after = if let Some(index) = queue_index {
-            match self.queue.remove(index) {
-                Ok(snapshot) => snapshot,
-                Err(_error) => {
-                    return match deletion.rollback() {
-                        Ok(()) => Err(PlaybackSessionError::LocalMusic(
-                            LocalMusicError::DeleteFailed,
-                        )),
-                        Err(rollback_error) => {
-                            Err(PlaybackSessionError::LocalMusic(rollback_error))
-                        }
-                    };
-                }
+        let queue_after = match self.queue.remove_id(track_id) {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                deletion.rollback().map_err(PlaybackSessionError::LocalMusic)?;
+                return Err(PlaybackSessionError::LocalMusic(LocalMusicError::DeleteFailed));
             }
-        } else {
-            before.queue.clone()
         };
         deletion
             .commit()
             .map_err(PlaybackSessionError::LocalMusic)?;
 
-        let mut auto_play_started = false;
-        if current {
-            if let Some(index) = queue_after.selected_index {
-                if let Some(track) = queue_after.items.get(index).cloned() {
-                    let intent = self.new_play_intent();
-                    auto_play_started = self
-                        .play_selected_with_resume_locked(
-                            intent,
-                            track,
-                            PlaybackQuality::Auto,
-                            None,
-                            true,
-                            true,
-                        )
-                        .is_ok();
-                }
-            }
-        }
+        let successor = queue_after.selected_index
+            .filter(|_| current)
+            .and_then(|i| queue_after.items.get(i).cloned())
+            .map(|track| {
+                let intent = self.new_play_intent();
+                *self.resume_transport.lock().unwrap() = Some((intent, true));
+                (intent, track)
+            });
+        drop(_operation);
+        let auto_play_started = successor.is_some_and(|(intent, track)| {
+            self.load_selected(intent, &track, PlaybackQuality::Auto, None, true, true).is_ok()
+        });
         Ok(LocalMusicDeleteResult {
             deleted_id: track_id.to_owned(),
-            session: self.snapshot_unlocked(),
+            session: self.snapshot(),
             auto_play_started,
         })
     }
@@ -1705,11 +1510,7 @@ impl PlaybackSession {
             }
             // A restored queue has metadata, but no native media source yet.
             // Resolve outside the operation lock and defer seeking until MediaOpened.
-            let queue = self.queue.snapshot();
-            let track = queue
-                .selected_index
-                .and_then(|index| queue.items.get(index))
-                .cloned()
+            let track = self.queue.with_view(|q| q.selected_index.map(|i| q.items[i].clone()))
                 .ok_or(PlaybackSessionError::Playback(
                     PlaybackError::InvalidRequest,
                 ))?;
@@ -1720,15 +1521,13 @@ impl PlaybackSession {
             };
             (self.new_play_intent(), track, position_ms)
         };
-        self.play_selected_with_resume(
-            intent,
-            track,
-            PlaybackQuality::Auto,
-            Some(position_ms),
-            true,
-            true,
-        )?;
-        Ok(self.snapshot().player)
+        self.load_selected(intent, &track, PlaybackQuality::Auto, Some(position_ms), true, true)?;
+        Ok(self.player_after_load())
+    }
+
+    fn player_after_load(&self) -> PlayerSnapshot {
+        let _operation = self.operation.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.player_snapshot_with_pending_seek()
     }
 
     pub fn set_volume(&self, volume: f32) -> Result<PlayerSnapshot, PlaybackSessionError> {
@@ -1788,403 +1587,6 @@ impl PlaybackSession {
         }
     }
 
-    fn play_selected(
-        &self,
-        intent: u64,
-        track: QueueTrack,
-        quality: PlaybackQuality,
-    ) -> Result<SessionPlayResult, PlaybackSessionError> {
-        self.play_selected_with_resume(intent, track, quality, None, true, true)
-    }
-
-    fn play_selected_with_resume(
-        &self,
-        intent: u64,
-        track: QueueTrack,
-        quality: PlaybackQuality,
-        resume_ms: Option<u64>,
-        append_history: bool,
-        resume_play: bool,
-    ) -> Result<SessionPlayResult, PlaybackSessionError> {
-        let result = self.play_selected_with_resume_internal(
-            intent,
-            track.clone(),
-            quality,
-            resume_ms,
-            append_history,
-            resume_play,
-            false,
-        );
-        if result.as_ref().is_err_and(song_cannot_play) {
-            let _operation = self
-                .operation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.schedule_failed_track(intent, &track);
-        }
-        result
-    }
-
-    fn play_selected_with_resume_locked(
-        &self,
-        intent: u64,
-        track: QueueTrack,
-        quality: PlaybackQuality,
-        resume_ms: Option<u64>,
-        append_history: bool,
-        resume_play: bool,
-    ) -> Result<SessionPlayResult, PlaybackSessionError> {
-        let result = self.play_selected_with_resume_internal(
-            intent,
-            track.clone(),
-            quality,
-            resume_ms,
-            append_history,
-            resume_play,
-            true,
-        );
-        if result.as_ref().is_err_and(song_cannot_play) {
-            self.schedule_failed_track(intent, &track);
-        }
-        result
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn play_selected_with_resume_internal(
-        &self,
-        intent: u64,
-        track: QueueTrack,
-        quality: PlaybackQuality,
-        resume_ms: Option<u64>,
-        append_history: bool,
-        resume_play: bool,
-        operation_already_held: bool,
-    ) -> Result<SessionPlayResult, PlaybackSessionError> {
-        let requested_quality = if matches!(crate::multi_provider::identity::track_provider(&track.id), Ok(crate::multi_provider::ProviderId::Netease | crate::multi_provider::ProviderId::Bilibili))
-        {
-            if quality == PlaybackQuality::Auto {
-                *self.default_quality.read().unwrap()
-            } else {
-                quality
-            }
-        } else {
-            self.resolve_quality(quality)
-        };
-        let summary = TrackSummary {
-            source: None,
-            id: track.id.clone(),
-            title: track.title.clone(),
-            artist: track.artist.clone(),
-        };
-        let local_file = if track.id.starts_with("local_") {
-            LocalTrackId::parse(&track.id).map_err(map_local_music_error)?;
-            let local_music = self
-                .local_music
-                .as_ref()
-                .ok_or(PlaybackSessionError::Playback(
-                    PlaybackError::LocalFileMissing,
-                ))?;
-            let path = local_music
-                .resolve_media_file(&track.id)
-                .map_err(map_local_music_error)?;
-            Some(
-                LocalMediaFile::new(path)
-                    .map_err(|_| PlaybackSessionError::Playback(PlaybackError::LocalFileMissing))?,
-            )
-        } else {
-            None
-        };
-        let preload = self.take_preload(&track.id, requested_quality);
-        let resolved = if local_file.is_none() {
-            let resolved = self.playback
-                .resolve(summary.clone(), requested_quality)
-                .map_err(PlaybackSessionError::Playback)?
-                .with_smtc_metadata(track.album.clone(), track.duration_ms);
-            if let Some((bridge, prior)) = resolved.bridge().zip(preload) {
-                bridge.hold_prior(prior);
-            }
-            Some(resolved)
-        } else {
-            None
-        };
-        let playback = if operation_already_held {
-            self.submit_playback(
-                intent,
-                track.clone(),
-                summary.clone(),
-                local_file,
-                resolved,
-                resume_ms,
-                resume_play,
-                requested_quality,
-            )?
-        } else {
-            let _operation = self
-                .operation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.submit_playback(
-                intent,
-                track.clone(),
-                summary.clone(),
-                local_file,
-                resolved,
-                resume_ms,
-                resume_play,
-                requested_quality,
-            )?
-        };
-        // Playback has already started. History persistence is deliberately best-effort.
-        if append_history {
-            let _ = self.queue.append_history(&track);
-        }
-        Ok(SessionPlayResult {
-            queue: self.queue.snapshot(),
-            playback,
-            requested_quality: quality_wire(requested_quality).to_owned(),
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn submit_playback(
-        &self,
-        intent: u64,
-        track: QueueTrack,
-        summary: TrackSummary,
-        local_file: Option<LocalMediaFile>,
-        resolved: Option<crate::playback::ResolvedPlayback>,
-        resume_ms: Option<u64>,
-        resume_play: bool,
-        requested_quality: PlaybackQuality,
-    ) -> Result<PlaybackLoadResult, PlaybackSessionError> {
-        if self.play_intent.load(Ordering::SeqCst) != intent {
-            return Err(PlaybackSessionError::Superseded);
-        }
-        if let Ok(provider) = crate::multi_provider::identity::track_provider(&track.id) {
-            if self
-                .invalidated_provider_intents
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&provider)
-                .is_some_and(|invalidated| intent <= *invalidated)
-            {
-                return Err(PlaybackSessionError::Playback(
-                    PlaybackError::AuthenticationRequired,
-                ));
-            }
-        }
-        let resume_play = self
-            .resume_transport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .filter(|(current, _)| *current == intent)
-            .map(|(_, play)| play)
-            .unwrap_or(resume_play);
-        let playback = match (local_file, resolved) {
-            (Some(file), None) => self.playback.load_local_with_transport(
-                file,
-                summary,
-                track.album.clone(),
-                track.duration_ms,
-                resume_ms.is_none() && resume_play,
-            ),
-            (None, Some(resolved)) => self
-                .playback
-                .load_with_transport(resolved, resume_ms.is_none() && resume_play),
-            _ => Err(PlaybackError::InvalidRequest),
-        }
-        .map_err(PlaybackSessionError::Playback)?;
-        *self
-            .requested_quality
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (!track.id.starts_with("local_")).then_some(requested_quality);
-        *self
-            .active_source
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ActiveSource {
-            generation: playback.player.generation,
-            intent,
-        });
-        *self
-            .pending_resume
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            resume_ms.map(|position_ms| PendingResume {
-                generation: playback.player.generation,
-                intent,
-                position_ms,
-                resume_play,
-            });
-        let is_local = track.id.starts_with("local_");
-        let offset = if playback.quality == "qq-mv" {
-            self.queue.mv_lyric_offset(&track.id).unwrap_or(0)
-        } else {
-            0
-        };
-        *self
-            .mv_lyric_offset
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = offset;
-        if let Some(lyrics) = &self.lyrics {
-            lyrics.set_mv_offset(track.id.clone(), playback.player.generation, offset);
-        }
-        let mut next_override = self
-            .next_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if next_override.as_deref() == Some(track.id.as_str()) {
-            *next_override = None;
-        }
-        drop(next_override);
-        if let Some(artwork) = &self.artwork {
-            if is_local {
-                artwork.clear();
-            } else {
-                artwork.request(playback.player.generation, track.cover_cache_key.clone());
-            }
-        }
-        if let Some(dynamic_lyrics) = &self.dynamic_lyrics {
-            if is_local {
-                dynamic_lyrics.clear();
-            } else {
-                dynamic_lyrics.request(track.id.clone(), playback.player.generation);
-            }
-        }
-        Ok(playback)
-    }
-
-    fn resolve_quality(&self, quality: PlaybackQuality) -> PlaybackQuality {
-        match quality {
-            PlaybackQuality::Auto => self.default_quality(),
-            quality => quality,
-        }
-    }
-
-    fn skip_notice(&self) -> Option<PlaybackSkipNotice> {
-        self.failed_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .notice
-            .as_ref()
-            .filter(|(_, until)| Instant::now() < *until)
-            .map(|(notice, _)| notice.clone())
-    }
-
-    // Called with operation held. The failed recording may differ from the
-    // still-loaded native source, so advancement starts at its queue ID.
-    fn schedule_failed_track(&self, intent: u64, track: &QueueTrack) {
-        if self.play_intent.load(Ordering::SeqCst) != intent {
-            return;
-        }
-        let queue = self.queue.snapshot();
-        if !queue.items.iter().any(|item| item.id == track.id) {
-            return;
-        }
-        let mut next_override = self
-            .next_override
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if next_override.as_deref() == Some(track.id.as_str()) {
-            *next_override = None;
-        }
-        drop(next_override);
-        let _ = self.stop_player_locked();
-        let mode = *self
-            .mode
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut failed = self
-            .failed_tracks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.play_intent.load(Ordering::SeqCst) != intent {
-            return;
-        }
-        failed.ids.insert(track.id.clone());
-        let exhausted = failed_track_next_index(&queue, mode, &track.id, &failed.ids).is_none();
-        failed.notice = Some((
-            PlaybackSkipNotice {
-                title: track.title.clone(),
-                exhausted,
-            },
-            Instant::now() + Duration::from_secs(7),
-        ));
-        failed.pending = (!exhausted).then(|| {
-            (
-                intent,
-                track.id.clone(),
-                Instant::now() + FAILED_TRACK_SKIP_DELAY,
-            )
-        });
-    }
-
-    fn advance_after_failure(&self) {
-        let prepared = {
-            let _operation = self
-                .operation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut failed = self
-                .failed_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some((intent, id, due)) = failed.pending.as_ref() else {
-                return;
-            };
-            if Instant::now() < *due {
-                return;
-            }
-            let (intent, id) = (*intent, id.clone());
-            failed.pending = None;
-            if self.play_intent.load(Ordering::SeqCst) != intent {
-                return;
-            }
-            let queue = self.queue.snapshot();
-            let mode = *self
-                .mode
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(index) = failed_track_next_index(&queue, mode, &id, &failed.ids) else {
-                if let Some((notice, until)) = &mut failed.notice {
-                    notice.exhausted = true;
-                    *until = Instant::now() + Duration::from_secs(7);
-                }
-                return;
-            };
-            let Ok(track) = self.queue.select(index) else {
-                return;
-            };
-            failed.resolving = true;
-            (intent, track)
-        };
-        // Keep this intent across the chain. Manual playback/stop supersedes it;
-        // successfully loading a file does not reset the visited recordings.
-        let result = self.play_selected(prepared.0, prepared.1.clone(), PlaybackQuality::Auto);
-        let _operation = self
-            .operation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.play_intent.load(Ordering::SeqCst) == prepared.0 {
-            let mut failed = self
-                .failed_tracks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            failed.resolving = false;
-            if result.as_ref().is_err_and(|error| {
-                !song_cannot_play(error) && *error != PlaybackSessionError::Superseded
-            }) {
-                failed.notice = Some((
-                    PlaybackSkipNotice {
-                        title: prepared.1.title,
-                        exhausted: true,
-                    },
-                    Instant::now() + Duration::from_secs(7),
-                ));
-            }
-        }
-    }
-
     fn new_play_intent(&self) -> u64 {
         self.playback.set_buffer_ready(false);
         let intent = self
@@ -2234,29 +1636,6 @@ fn map_local_music_error(error: LocalMusicError) -> PlaybackSessionError {
     PlaybackSessionError::Playback(playback)
 }
 
-fn auto_advance_loop(session: Weak<PlaybackSession>, stop: Arc<AtomicBool>) {
-    let mut check_preload = Instant::now();
-    while !stop.load(Ordering::Acquire) {
-        thread::sleep(AUTO_ADVANCE_POLL_INTERVAL);
-        if stop.load(Ordering::Acquire) {
-            return;
-        }
-        let Some(session) = session.upgrade() else {
-            return;
-        };
-        session.handle_native_events();
-        session.advance_after_failure();
-        session.observe_shuffle_listening();
-        let _ = session.advance_if_ended();
-        session.poll_radar();
-        if check_preload.elapsed() >= Duration::from_millis(750) {
-            session.poll_preload();
-            session.playback.log_media_traffic();
-            check_preload = Instant::now();
-        }
-    }
-}
-
 impl Drop for PlaybackSession {
     fn drop(&mut self) {
         self.listening_stats
@@ -2270,197 +1649,9 @@ impl Drop for PlaybackSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(worker) = worker {
+            worker.thread().unpark();
             if worker.thread().id() != thread::current().id() {
                 let _ = worker.join();
-            }
-        }
-    }
-}
-
-impl PlaybackSession {
-    fn handle_native_events(&self) {
-        if self.playback.source_account_invalid() {let _=self.stop();}
-        while let Some(event) = self.playback.try_native_event() {
-            match event {
-                NativePlayerEvent::TransportPlay => {
-                    let _ = self.play();
-                }
-                NativePlayerEvent::TransportPause => {
-                    let _ = self.pause();
-                }
-                NativePlayerEvent::TransportStop => {
-                    let _ = self.stop();
-                }
-                NativePlayerEvent::TransportNext => {
-                    let _ = self.next();
-                }
-                NativePlayerEvent::TransportPrevious => {
-                    let _ = self.previous();
-                }
-                NativePlayerEvent::Failed {
-                    generation,
-                    failure,
-                } if failure.code == PlayerFailureCode::Network => {
-                    let snapshot = self.playback.snapshot();
-                    if snapshot.generation != generation {
-                        continue;
-                    }
-                    let mut handled = self
-                        .handled_failed_generation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if *handled == Some(generation) {
-                        continue;
-                    }
-                    *handled = Some(generation);
-                    drop(handled);
-                    let Some(failed_track_id) = snapshot
-                        .current_track
-                        .as_ref()
-                        .map(|track| track.id.as_str())
-                    else {
-                        continue;
-                    };
-                    let Some(active) = *self
-                        .active_source
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    else {
-                        continue;
-                    };
-                    if active.generation != generation
-                        || self.play_intent.load(Ordering::SeqCst) != active.intent
-                    {
-                        continue;
-                    }
-                    let queue = self.queue.snapshot();
-                    let Some(track) = queue
-                        .items
-                        .into_iter()
-                        .find(|track| track.id == failed_track_id)
-                    else {
-                        continue;
-                    };
-                    let is_bridged_provider = matches!(crate::multi_provider::identity::track_provider(&track.id), Ok(crate::multi_provider::ProviderId::Netease | crate::multi_provider::ProviderId::Bilibili));
-                    let quality = if is_bridged_provider {
-                        let mut refreshed = self
-                            .refreshed_provider_intent
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if *refreshed == Some(active.intent) {
-                            drop(refreshed);
-                            let _operation = self
-                                .operation
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            self.schedule_failed_track(active.intent, &track);
-                            continue;
-                        }
-                        *refreshed = Some(active.intent);
-                        self.requested_quality().unwrap_or(PlaybackQuality::Auto)
-                    } else {
-                        PlaybackQuality::Auto
-                    };
-                    let result = self.play_selected_with_resume(
-                        active.intent,
-                        track.clone(),
-                        quality,
-                        Some(snapshot.position_ms),
-                        false,
-                        true,
-                    );
-                    if is_bridged_provider
-                        && result.as_ref().is_err_and(|err| {
-                            !song_cannot_play(err) && *err != PlaybackSessionError::Superseded
-                        })
-                    {
-                        let _operation = self
-                            .operation
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        self.schedule_failed_track(active.intent, &track);
-                    }
-                }
-                NativePlayerEvent::Failed {
-                    generation,
-                    failure,
-                } if matches!(
-                    failure.code,
-                    PlayerFailureCode::Decoding
-                        | PlayerFailureCode::Unsupported
-                        | PlayerFailureCode::Unavailable
-                ) =>
-                {
-                    let _operation = self
-                        .operation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let snapshot = self.playback.snapshot();
-                    let active = *self
-                        .active_source
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if snapshot.generation != generation {
-                        continue;
-                    }
-                    let Some(active) = active.filter(|active| {
-                        active.generation == generation
-                            && active.intent == self.play_intent.load(Ordering::SeqCst)
-                    }) else {
-                        continue;
-                    };
-                    let Some(track) = snapshot.current_track.as_ref().and_then(|current| {
-                        self.queue
-                            .snapshot()
-                            .items
-                            .into_iter()
-                            .find(|track| track.id == current.id)
-                    }) else {
-                        continue;
-                    };
-                    self.schedule_failed_track(active.intent, &track);
-                }
-                NativePlayerEvent::Opened { generation } => {
-                    let _operation = self
-                        .operation
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if self.playback.snapshot().generation != generation {
-                        continue;
-                    }
-                    let pending = {
-                        let mut pending = self
-                            .pending_resume
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        match *pending {
-                            Some(value)
-                                if value.generation == generation
-                                    && self.play_intent.load(Ordering::SeqCst) == value.intent =>
-                            {
-                                pending.take()
-                            }
-                            Some(value) if value.generation <= generation => {
-                                pending.take();
-                                None
-                            }
-                            _ => None,
-                        }
-                    };
-                    if let Some(pending) = pending {
-                        let snapshot = self.playback.snapshot();
-                        let position = pending
-                            .position_ms
-                            .min(snapshot.duration_ms.unwrap_or(pending.position_ms));
-                        let _ = self.playback.seek(position);
-                        if pending.resume_play {
-                            let _ = self.playback.play();
-                        } else {
-                            let _ = self.playback.pause();
-                        }
-                    }
-                }
-                NativePlayerEvent::Ended { .. } | NativePlayerEvent::Failed { .. } => {}
             }
         }
     }
@@ -2473,49 +1664,6 @@ fn current_index(order: PlaybackOrder<'_>) -> Option<usize> {
         .as_ref()
         .and_then(|track| order.queue.index_of(&track.id))
         .or(order.queue.selected_index)
-}
-
-fn failed_track_next_index(
-    queue: &QueueSnapshot,
-    mode: PlaybackMode,
-    id: &str,
-    failed: &HashSet<String>,
-) -> Option<usize> {
-    let current = queue.items.iter().position(|track| track.id == id)?;
-    let candidates: Vec<_> = (1..queue.items.len())
-        .filter_map(|offset| {
-            let index = current + offset;
-            if mode == PlaybackMode::Sequence && index >= queue.items.len() {
-                return None;
-            }
-            let index = index % queue.items.len();
-            (!failed.contains(&queue.items[index].id)).then_some(index)
-        })
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    // A failure overrides single-track repeat. Shuffle only chooses untried tracks.
-    let pick = if mode == PlaybackMode::Shuffle {
-        queue.generation as usize % candidates.len()
-    } else {
-        0
-    };
-    Some(candidates[pick])
-}
-
-fn song_cannot_play(error: &PlaybackSessionError) -> bool {
-    matches!(
-        error,
-        PlaybackSessionError::Playback(
-            PlaybackError::EntitlementDenied
-                | PlaybackError::PreviewOnly
-                | PlaybackError::Unavailable
-                | PlaybackError::LocalFileMissing
-                | PlaybackError::LocalCodecUnavailable
-                | PlaybackError::NativePlayerUnavailable
-        )
-    )
 }
 
 fn normalize_quality(quality: PlaybackQuality) -> PlaybackQuality {
@@ -2689,6 +1837,14 @@ mod tests {
         denied: &[&str],
         gate: Option<SourceGate>,
     ) -> (TestSession, Arc<Mutex<VecDeque<NativePlayerEvent>>>) {
+        let (test, events, _) = controlled_session(denied, gate);
+        (test, events)
+    }
+
+    fn controlled_session(
+        denied: &[&str],
+        gate: Option<SourceGate>,
+    ) -> (TestSession, Arc<Mutex<VecDeque<NativePlayerEvent>>>, Arc<SelectiveProvider>) {
         let root = std::env::temp_dir().join(format!("qqmusic-skip-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let queue = Arc::new(QueueService::open(&root.join("state.sqlite3")).unwrap());
@@ -2701,13 +1857,14 @@ mod tests {
             .unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
         let events = Arc::new(Mutex::new(VecDeque::new()));
+        let provider = Arc::new(SelectiveProvider {
+            gate: Mutex::new(gate),
+            denied: denied.iter().map(|id| (*id).to_owned()).collect(),
+            requests: requests.clone(),
+            queue: queue.clone(),
+        });
         let playback = Arc::new(PlaybackController::with_resolver(
-            Arc::new(SelectiveProvider {
-                gate: Mutex::new(gate),
-                denied: denied.iter().map(|id| (*id).to_owned()).collect(),
-                requests: requests.clone(),
-                queue: queue.clone(),
-            }),
+            provider.clone(),
             Box::new(RecoveryPlayer {
                 snapshot: Mutex::new(PlayerSnapshot::idle()),
                 events: events.clone(),
@@ -2722,6 +1879,7 @@ mod tests {
                 requests,
             },
             events,
+            provider,
         )
     }
 
@@ -4386,6 +3544,36 @@ mod tests {
     }
 
     #[test]
+    fn remote_identity_does_not_sample_native_position_or_clone_queue() {
+        let (test, native, _) = counted_playing(1_000, 6_000);
+        let session = &test.session;
+        let before = session.queue.full_snapshot_reads.load(Ordering::SeqCst);
+        let samples = native.load(Ordering::SeqCst);
+        let player = session.playback.cached_snapshot();
+        let id = player.current_track.unwrap().id;
+        assert!(session.remote_track(player.generation, &id, true).is_ok());
+        assert!(session.remote_track(player.generation, &id, false).is_ok());
+        assert!(session.remote_track(player.generation + 1, &id, false).is_err());
+        assert!(session.remote_track(player.generation, "missing", true).is_err());
+        assert_eq!(session.queue.full_snapshot_reads.load(Ordering::SeqCst), before);
+        assert_eq!(native.load(Ordering::SeqCst), samples);
+    }
+
+    #[test]
+    fn handled_end_skips_queue_snapshot() {
+        let test = TestSession::ended();
+        let session = &test.session;
+        let player = session.playback.cached_snapshot();
+        assert_eq!(player.state, PlayerState::Ended);
+        *session.handled_ended_generation.lock().unwrap() = Some(player.generation);
+        let before = session.queue.full_snapshot_reads.load(Ordering::SeqCst);
+        for _ in 0..20 {
+            assert_eq!(session.advance_if_ended(), Ok(None));
+        }
+        assert_eq!(session.queue.full_snapshot_reads.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
     fn unavailable_auto_advance_stops_at_end_without_retrying_the_same_song() {
         let test = TestSession::ended();
         assert_eq!(
@@ -4979,6 +4167,252 @@ mod tests {
     impl Drop for SeekSession {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    async fn interrupted_qq_stream(root: &std::path::Path) -> Arc<crate::multi_provider::media_bridge::Metrics> {
+        use crate::{
+            media_budget::{MediaBudget, BURST},
+            media_cache::MediaCache,
+            multi_provider::media_bridge::{CacheUrlIdentity, SmoothRuntime},
+        };
+        use axum::{http::{header, HeaderMap, StatusCode}, response::IntoResponse, routing::get, Router};
+
+        // A real loopback Range transfer. The server fails after 12 audio
+        // blocks, while the fake native player never raises MediaFailed.
+        const PREFIX: usize = 12 * BURST;
+        let app = Router::new().route("/audio", get(|headers: HeaderMap| async move {
+            let (start, end) = headers[header::RANGE].to_str().unwrap()
+                .strip_prefix("bytes=").unwrap().split_once('-').unwrap();
+            let start: usize = start.parse().unwrap();
+            let end: usize = end.parse().unwrap();
+            if start >= PREFIX {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            (
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, "audio/mpeg".to_owned()),
+                    (header::CONTENT_RANGE, format!("bytes {start}-{end}/960000")),
+                ],
+                vec![0x55_u8; end - start + 1],
+            ).into_response()
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap()).parse().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cache = Arc::new(MediaCache::open(root.join("media"), Arc::new(MediaBudget::default())));
+        cache.configure_game_mode(true, 128).unwrap();
+        let runtime = Arc::new(SmoothRuntime::new(cache));
+        let smooth = runtime.source(None, 1, Some(128_000), 60_000, CacheUrlIdentity::QqOriginal);
+        let bridge = MediaBridge::fixture_at(url, Some(smooth));
+        let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10))
+            .build().unwrap().get(bridge.local_url_for_checks()).send().await.unwrap();
+        assert!(response.status().is_success());
+        let err = response.bytes().await.expect_err("interrupted body");
+        assert!(!err.is_timeout());
+        let metrics = bridge.metrics();
+        assert_eq!(metrics.delivered_bytes.load(Ordering::Relaxed), PREFIX as u64);
+        server.abort();
+        metrics
+    }
+
+    #[test]
+    fn stalled_qq_reopens_once_at_the_frozen_position_without_changing_history() {
+        let test = SeekSession::restored(false);
+        let session = &test.session;
+        session.play_index(1, PlaybackQuality::Kbps128).unwrap();
+        let player = session.seek(12_345).unwrap();
+        assert_eq!(std::mem::take(&mut *test.seeks.lock().unwrap()), vec![12_345]);
+        let history = session.queue.last_history_plays().unwrap();
+        let queue = session.queue.snapshot();
+        let metrics = tauri::async_runtime::block_on(interrupted_qq_stream(&test.root));
+        let mut watch = stall::StallWatch::default();
+        let start = Instant::now();
+        let poll = |watch: &mut stall::StallWatch, p: &PlayerSnapshot, t| {
+            watch.poll(session, p, Some(&metrics), start + Duration::from_secs(t))
+        };
+        for second in 0..30 {
+            poll(&mut watch, &player, second);
+        }
+        assert_eq!(test.requests.load(Ordering::SeqCst), 1);
+        poll(&mut watch, &player, 30);
+        assert_eq!(test.requests.load(Ordering::SeqCst), 2);
+        let reloaded = session.snapshot();
+        assert_eq!(reloaded.requested_quality, "128k");
+        assert_eq!(reloaded.player.generation, player.generation + 1);
+        assert_eq!(reloaded.player.state, PlayerState::Loading);
+        assert_eq!(reloaded.queue, queue);
+        assert_eq!(session.queue.last_history_plays().unwrap(), history);
+        assert!(test.seeks.lock().unwrap().is_empty());
+        test.opened(reloaded.player.generation);
+        assert_eq!(*test.seeks.lock().unwrap(), vec![12_345]);
+        let resumed = session.snapshot().player;
+        assert_eq!(resumed.state, PlayerState::Playing);
+        for second in 31..=2_131 {
+            poll(&mut watch, &resumed, second);
+        }
+        assert_eq!(test.requests.load(Ordering::SeqCst), 2);
+        assert!(session.skip_notice().is_none());
+    }
+
+    #[test]
+    fn stalled_qq_requires_continuous_observation_and_no_decoder_or_audio_progress() {
+        let test = SeekSession::restored(false);
+        let session = &test.session;
+        session.play_index(1, PlaybackQuality::Kbps128).unwrap();
+        let mut player = session.seek(12_345).unwrap();
+        let metrics = crate::multi_provider::media_bridge::Metrics::default();
+        let mut watch = stall::StallWatch::default();
+        let start = Instant::now();
+        let mut tick = |p: &PlayerSnapshot, t| {
+            watch.poll(session, p, Some(&metrics), start + Duration::from_secs(t))
+        };
+        for second in 0..75 {
+            if second % 20 == 0 {
+                metrics.delivered_bytes.fetch_add(16_384, Ordering::Relaxed);
+            }
+            tick(&player, second);
+        }
+        for second in 75..120 {
+            player = session.seek(12_345 + second * 100).unwrap();
+            tick(&player, second);
+        }
+        let paused = session.pause().unwrap();
+        for second in 120..180 {
+            tick(&paused, second);
+        }
+        let playing = session.play().unwrap();
+        tick(&playing, 181);
+        tick(&playing, 3600);
+        let mut buffering = playing.clone();
+        buffering.state = PlayerState::Loading;
+        for second in 3601..3630 {
+            tick(&buffering, second);
+        }
+        assert_eq!(test.requests.load(Ordering::SeqCst), 1);
+        tick(&buffering, 3630);
+        assert_eq!(test.requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stalled_qq_does_not_refresh_an_initial_load_end_pause_or_nonbridged_track() {
+        let test = SeekSession::restored(false);
+        let session = &test.session;
+        session.play_index(1, PlaybackQuality::Kbps128).unwrap();
+        let player = session.seek(12_345).unwrap();
+        let metrics = crate::multi_provider::media_bridge::Metrics::default();
+        for (state, duration, bridge) in [
+            (PlayerState::Loading, 60_000, true),
+            (PlayerState::Playing, 13_000, true),
+            (PlayerState::Paused, 60_000, true),
+            (PlayerState::Playing, 60_000, false),
+        ] {
+            let mut watch = stall::StallWatch::default();
+            let mut sample = player.clone();
+            sample.state = state;
+            sample.duration_ms = Some(duration);
+            let start = Instant::now();
+            for second in 0..60 {
+                watch.poll(session, &sample, bridge.then_some(&metrics), start + Duration::from_secs(second));
+            }
+        }
+        assert_eq!(test.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn selecting_next_only_reads_the_chosen_track() {
+        let (test, _, _) = counted_playing(1_000, 0);
+        let session = &test.session;
+        let reads = &session.queue.full_snapshot_reads;
+        let before = reads.load(Ordering::SeqCst);
+        let player = session.playback.cached_snapshot();
+        let track = session.select_next(&player, Some(1)).unwrap().unwrap();
+        assert_eq!(track.id, "song-1");
+        assert_eq!(reads.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn stop_supersedes_slow_expired_source_refresh() {
+        let (test, _, provider) = controlled_session(&[], None);
+        let session = &test.session;
+        session.play_index(0, PlaybackQuality::Auto).unwrap();
+        session.pause().unwrap();
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        *provider.gate.lock().unwrap() = Some((entered, wait));
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| session.refresh_expired_source(session.operation.lock().unwrap()));
+            ready.recv_timeout(Duration::from_secs(3)).unwrap();
+            let guard = session.operation.try_lock().expect("resolution must release operation lock");
+            session.refresh_expired_source(guard).unwrap();
+            assert_eq!(test.requests.load(Ordering::SeqCst), 2);
+            session.stop().unwrap();
+            release.send(()).unwrap();
+            assert!(matches!(worker.join().unwrap(), Err(PlaybackSessionError::Superseded)));
+            assert_ne!(session.snapshot().player.state, PlayerState::Playing);
+        });
+    }
+
+    #[test]
+    fn stop_supersedes_slow_successor_after_local_delete() {
+        let (mut test, _, provider) = controlled_session(&[], None);
+        let media = test.root.join("local");
+        fs::create_dir_all(&media).unwrap();
+        let id = format!("local_{}_mp3", "a".repeat(64));
+        fs::write(media.join(format!("{}.mp3", "a".repeat(64))), b"fixture").unwrap();
+        test.session.local_music = Some(Arc::new(LocalMusicService::new(media)));
+        let session = &test.session;
+        session.queue.replace(vec![queue_track(&id), queue_track("one")]).unwrap();
+        session.play_index(0, PlaybackQuality::Auto).unwrap();
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        *provider.gate.lock().unwrap() = Some((entered, wait));
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| session.delete_local_track(&id));
+            ready.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(session.operation.try_lock().is_ok());
+            session.stop().unwrap();
+            release.send(()).unwrap();
+            let result = worker.join().unwrap().unwrap();
+            assert!(!result.auto_play_started);
+            assert_ne!(result.session.player.state, PlayerState::Playing);
+        });
+    }
+
+    #[test]
+    fn stalled_qq_discards_late_resolution_on_user_actions_or_new_audio() {
+        for action in ["pause", "seek", "switch", "stop", "data"] {
+            let (test, _, provider) = controlled_session(&[], None);
+            let session = &test.session;
+            session.play_index(0, PlaybackQuality::Kbps128).unwrap();
+            let stalled = session.seek(12_345).unwrap();
+            let metrics = crate::multi_provider::media_bridge::Metrics::default();
+            let (entered, ready) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            *provider.gate.lock().unwrap() = Some((entered, wait));
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let mut watch = stall::StallWatch::default();
+                    let start = Instant::now();
+                    for second in 0..=30 {
+                        watch.poll(session, &stalled, Some(&metrics), start + Duration::from_secs(second));
+                    }
+                });
+                ready.recv_timeout(Duration::from_secs(3)).unwrap();
+                match action {
+                    "pause" => { session.pause().unwrap(); }
+                    "seek" => { session.seek(23_456).unwrap(); }
+                    "switch" => { session.play_index(1, PlaybackQuality::Auto).unwrap(); }
+                    "stop" => { session.stop().unwrap(); }
+                    "data" => { metrics.delivered_bytes.fetch_add(16_384, Ordering::Relaxed); }
+                    _ => unreachable!(),
+                }
+                let expected = session.snapshot();
+                release.send(()).unwrap();
+                worker.join().unwrap();
+                assert_eq!(session.snapshot(), expected, "late reload after {action}");
+            });
         }
     }
 

@@ -3,8 +3,8 @@
   "baselineCommit": "07f53de64f1150508f1ee270dd3d03311b9c2437",
   "scope": "Stage G Node runtime/providers (all npm runtime dependencies), changed Rust dependencies/features since baseline, frontend runtime closure (no new frontend dependency), and QQ Python runtime closure. Existing other Rust/OS/framework components remain governed by THIRD_PARTY_NOTICES.md and upstream terms; this is not a claim of a complete pre-existing Rust SBOM.",
   "inputs": {
-    "package.json": "44a368ea146a994298659841069adf8ca253980abfefa437561a2f19058ac162",
-    "pnpm-lock.yaml": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b",
+    "package.json": "7500126185fcead5087bc4c212bc890515e817137ab235a259923c39409c2b57",
+    "pnpm-lock.yaml": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8",
     "provider/pyproject.toml": "938fd4e57dfdb55e9e63a06c487205226226e7f5e09a3351dfc72357ad06cfa2",
     "provider/requirements.lock": "7bbd4ed7d15c595161755bd187c4affa4597f2749699182e73e5e453368a07d4",
     "providers/node/bilibili/package-lock.json": "266cf9d3a52cad2c03d4d33fbf1d657890063ebe4956990185d47a43fd4af920",
@@ -18,12 +18,36 @@
     "scripts/provider-notices-baseline/package.json": "8b51cb0fd43e51d53206d0e7d87e4f131d47d57d291adc9c6adaaf40c9e1f253",
     "scripts/provider-notices-baseline/src-tauri/Cargo.toml": "0540dc4aa407744569e344160d8c60c04cd95ac3c00a5579f40837c5533315e5",
     "scripts/provider-notices-upstream/webview2-com-0.38.2/LICENSE": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
-    "src-tauri/Cargo.lock": "3e608409ff01dff28a0c2ead09f2d4a475bb7789159c997de2c88cebabd8c422",
-    "src-tauri/Cargo.toml": "c14d4a38988f3ed3e7895a014a986dac7c67ab538de91f6bdbc1a779b6a04a5c",
+    "src-tauri/Cargo.lock": "f4f9134eb56d82e444d055a561cbbd21f981ada66635ffb59be1665abadcd581",
+    "src-tauri/Cargo.toml": "f05b437b8962cd63d07aafda45aac7feb29af1a9a5225471566e05714f1144e9",
     "vendor/rhine/LICENSE": "9129c293e2a6f989d6e648fffc551a3ec914419295e67942b991f7f0f4576163",
     "vendor/rhine/README.md": "e918dff677ea921d812fe54e11bd7f9274c2f52f2e0be4998f8133b523846c55"
   },
   "entries": [
+    {
+      "kind": "frontend-runtime",
+      "name": "@material/material-color-utilities",
+      "version": "0.4.0",
+      "source": {
+        "type": "git",
+        "url": "https://github.com/material-foundation/material-color-utilities.git",
+        "directory": "typescript"
+      },
+      "integrity": {
+        "tarball": "sha512-dlq6VExJReb8dhjj3a/yTigr3ncNwoFmL5Iy2ENtbDX03EmNeOEdZ+vsaGrj7RTuO+mB7L58II4LCsl4NpM8uw==",
+        "packageJsonSha256": "3f2d23d7d162010f2c08ba5d1d6625d39c154baa1be4e978f3e2364a980e679a",
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
+      },
+      "license": "Apache-2.0",
+      "newDependencyInMultiProvider": true,
+      "notices": [
+        {
+          "path": "notices/frontend-_material_material-color-utilities-0.4.0/LICENSE",
+          "sha256": "8ded460ad5bd3ab9082eaa2f7502cc9bb621eaff87cecc55d823f21758707cea"
+        }
+      ],
+      "retention": "Retain complete license/copyright notices in binary distributions."
+    },
     {
       "kind": "frontend-runtime",
       "name": "@tauri-apps/api",
@@ -35,10 +59,10 @@
       "integrity": {
         "tarball": "sha512-M2FPuYND2m+wh5hfW9ZpSdxMPdEJovPBWwoHJmwUpysTYNHaOkVFN419m/K0LIgjb/7KU2vBgsUepJWugQCvAA==",
         "packageJsonSha256": "e418ff5cf898e23ee7c7fd4f8f994c6cf24e0cc5c3987440c56d180dda3638d6",
-        "lockSha256": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b"
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
       },
       "license": "Apache-2.0 OR MIT",
-      "newDependencyInMultiProvider": false,
+      "newDependencyInMultiProvider": true,
       "notices": [
         {
           "path": "notices/frontend-_tauri-apps_api-2.11.1/LICENSE_APACHE-2.0",
@@ -63,10 +87,10 @@
       "integrity": {
         "tarball": "sha512-PWaYA1L/q9u2u7xYQi+Y3L3Yfnie7XyLeaJICV1MGD6LprsBxcAqGjYyr0eY3p+QdsA+x/Irkt4Qif8D63+Sbw==",
         "packageJsonSha256": "e40c3ed9b633c9ecf188e09a4be309780a1ea0a9c068278a30ff6a27e7b2dbb6",
-        "lockSha256": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b"
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
       },
       "license": "MIT",
-      "newDependencyInMultiProvider": false,
+      "newDependencyInMultiProvider": true,
       "notices": [
         {
           "path": "notices/frontend-react-19.2.8/LICENSE",
@@ -87,10 +111,10 @@
       "integrity": {
         "tarball": "sha512-rVprimfGBG3DR+Tq0IQG2DT5PxKth1WIGDmj5yPmlzr4YBe7uyE+Du4oVqTDXZSHGGGXRtTJEGSSePyQCMBglQ==",
         "packageJsonSha256": "7c82f0967114d4b5d38b1f07e543af87c9919e8d3243f9604004819319cb2200",
-        "lockSha256": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b"
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
       },
       "license": "MIT",
-      "newDependencyInMultiProvider": false,
+      "newDependencyInMultiProvider": true,
       "notices": [
         {
           "path": "notices/frontend-react-dom-19.2.8/LICENSE",
@@ -111,10 +135,10 @@
       "integrity": {
         "tarball": "sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==",
         "packageJsonSha256": "393bb96b7e481bf50189a1a02c7e0e7f4d01acba5abc6fbe7d214638624462fc",
-        "lockSha256": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b"
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
       },
       "license": "MIT",
-      "newDependencyInMultiProvider": false,
+      "newDependencyInMultiProvider": true,
       "notices": [
         {
           "path": "notices/frontend-scheduler-0.27.0/LICENSE",
@@ -134,10 +158,10 @@
       "integrity": {
         "tarball": "sha512-G6SH2jfefIVa2YI4JL2VbgQhrrbp1A8dRc7lr3PW827kdVyaX2RgH6M5FmjmdVFLgSHppyg3OYOZdTfWElle+g==",
         "packageJsonSha256": "af51840ed26d9372a1e5580da7f592bc13cebad42809feb1a22eaaba4977d692",
-        "lockSha256": "947257f80e89526178987e17a8ca554b238b59a3cb35f784895cef8fdc8b6f0b"
+        "lockSha256": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8"
       },
       "license": "MIT",
-      "newDependencyInMultiProvider": false,
+      "newDependencyInMultiProvider": true,
       "notices": [
         {
           "path": "notices/frontend-three-0.183.0/LICENSE",
@@ -2218,6 +2242,27 @@
     },
     {
       "kind": "rust-change",
+      "name": "hashlink",
+      "version": "0.12.1",
+      "source": "https://github.com/djc/hashlink",
+      "integrity": "sha256-32069d97bb81e38fa67eab65e3393bf804bb85969f2bc06bf13f64aef5aba248",
+      "license": "MIT OR Apache-2.0",
+      "features": [],
+      "previousSpecification": null,
+      "notices": [
+        {
+          "path": "notices/rust-hashlink-0.12.1/LICENSE-APACHE",
+          "sha256": "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b"
+        },
+        {
+          "path": "notices/rust-hashlink-0.12.1/LICENSE-MIT",
+          "sha256": "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c"
+        }
+      ],
+      "retention": "Retain full supplied license/notice texts; alternative licenses remain available as stated upstream."
+    },
+    {
+      "kind": "rust-change",
       "name": "image",
       "version": "0.25.10",
       "source": "https://github.com/image-rs/image",
@@ -2331,6 +2376,7 @@
         "Storage_Streams",
         "Win32_Foundation",
         "Win32_Globalization",
+        "Win32_Graphics_DirectWrite",
         "Win32_Graphics_Dwm",
         "Win32_Graphics_Gdi",
         "Win32_Media_Audio",

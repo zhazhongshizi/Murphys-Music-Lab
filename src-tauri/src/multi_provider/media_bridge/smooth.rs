@@ -13,6 +13,8 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore};
 
 const BLOCK: u64 = BURST as u64;
+const PACK: u64 = crate::media_cache::PACK_BYTES as u64;
+const WRITE_SLOTS: u32 = 4;
 const MEMORY_BLOCKS: usize = 256;
 const PRELOAD_BYTES: u64 = 512 * 1024;
 const PRELOAD_SECONDS: u64 = 8;
@@ -137,6 +139,7 @@ struct Ranges {
     mime: String,
     validator: Option<HeaderValue>,
     disk_key: Option<String>,
+    pack_key: Option<String>,
     blocks: Arc<Blocks>,
     reused_live: bool,
     retain: std::sync::atomic::AtomicBool,
@@ -153,6 +156,7 @@ struct Sequential {
 struct Blocks {
     epoch: u64,
     flights: [AsyncMutex<()>; 64],
+    writers: Arc<Semaphore>,
     memory: Mutex<(u64, BTreeMap<u64, (u64, Bytes)>)>,
 }
 
@@ -160,6 +164,7 @@ impl Blocks {
     fn new(epoch: u64) -> Self {
         Self {
             epoch,
+            writers: Arc::new(Semaphore::new(WRITE_SLOTS as usize)),
             flights: std::array::from_fn(|_| AsyncMutex::new(())),
             memory: Mutex::default(),
         }
@@ -384,6 +389,7 @@ impl SmoothSource {
                     length,
                     mime,
                     validator,
+                    pack_key: disk_key.as_deref().map(|key| digest_parts(&[key, "range-pack-v1"])),
                     disk_key,
                     blocks,
                     reused_live,
@@ -432,16 +438,29 @@ impl SmoothSource {
         ranges: &Ranges,
         offset: u64,
         traffic: Traffic,
+        request_end: u64,
     ) -> Result<Bytes, StatusCode> {
         if !source_allowed(source) {
             return Err(StatusCode::NOT_FOUND);
         }
-        let stripe = (offset / BLOCK) as usize % ranges.blocks.flights.len();
+        // Keep first bytes, partial seeks, preloads and rate-limited reads small.
+        // Separate disk identities let older 16 KiB entries expire naturally.
+        let base = offset / PACK * PACK;
+        let cache = &self.runtime.cache;
+        let stored = base >= PACK
+            && ranges.pack_key.as_deref().is_some_and(|key| cache.contains(key, base));
+        let eligible = base >= PACK && request_end.saturating_sub(base) >= PACK
+            && matches!(traffic, Traffic::Audio) && !self.runtime.budget.is_limited()
+            && ranges.pack_key.is_some() && ranges.retain.load(Ordering::Relaxed);
+        // Lock overlapping seeks and preloads with the same pack producer.
+        let stripe_offset = if stored || (base >= PACK && ranges.pack_key.is_some()
+            && !self.runtime.budget.is_limited()) { base } else { offset };
+        let stripe = (stripe_offset / BLOCK) as usize % ranges.blocks.flights.len();
         let _flight = ranges.blocks.flights[stripe].lock().await;
         if matches!(traffic, Traffic::Preload) && !self.runtime.cache.preload_enabled() {
             return Err(StatusCode::NOT_FOUND);
         }
-        let length = (ranges.length - offset).min(BLOCK) as usize;
+        let mut length = (ranges.length - offset).min(BLOCK) as usize;
         let retain = self.runtime.cache.enabled() && ranges.retain.load(Ordering::Relaxed);
         if retain {
             if let Some(bytes) = ranges.blocks.read(offset) {
@@ -454,7 +473,24 @@ impl SmoothSource {
                 return Ok(bytes);
             }
         }
-        if let Some(key) = ranges.disk_key.clone().filter(|_| retain) {
+        if let Some(key) = ranges.pack_key.clone().filter(|_| retain && stored) {
+            let cache = cache.clone();
+            if let Ok(Some(data)) = tokio::task::spawn_blocking(move || cache.read(&key, base, PACK as usize)).await {
+                let data = Bytes::from(data);
+                for i in (0..PACK as usize).step_by(BURST) {
+                    ranges.blocks.insert(base + i as u64, data.slice(i..i + BURST));
+                }
+                let totals = &self.runtime.budget.totals;
+                totals.cache.fetch_add(BLOCK, Ordering::Relaxed);
+                if matches!(traffic, Traffic::Audio) {
+                    totals.disk_cache.fetch_add(PACK, Ordering::Relaxed);
+                }
+                self.note_first_data("disk");
+                let i = (offset - base) as usize;
+                return Ok(data.slice(i..i + BURST));
+            }
+        }
+        if let Some(key) = ranges.disk_key.clone().filter(|key| retain && cache.contains(key, offset)) {
             let cache = self.runtime.cache.clone();
             let bytes = tokio::task::spawn_blocking(move || cache.read(&key, offset, length))
                 .await
@@ -476,9 +512,17 @@ impl SmoothSource {
                 return Ok(bytes);
             }
         }
-        let end = offset + length as u64 - 1;
         let _permit = self.runtime.requests.acquire().await.unwrap();
-        self.reserve(length, traffic).await?;
+        if eligible && retain && offset == base && !self.runtime.budget.is_limited()
+            && ranges.disk_key.as_deref().is_some_and(|key| {
+                !(base..base + PACK).step_by(BURST).any(|pos| cache.contains(key, pos))
+            })
+        {
+            length = PACK as usize;
+        } else {
+            self.reserve(length, traffic).await?;
+        }
+        let end = offset + length as u64 - 1;
         let (mut upstream, _) = fetch(
             source,
             Method::GET,
@@ -515,26 +559,28 @@ impl SmoothSource {
         };
         self.note_first_data("network");
         if retain {
-            ranges.blocks.insert(offset, bytes.clone());
+            for i in (0..length).step_by(BURST) {
+                ranges.blocks.insert(offset + i as u64, bytes.slice(i..(i + BURST).min(length)));
+            }
         }
-        if let Some(key) = ranges.disk_key.clone().filter(|_| retain) {
+        let packed = length > BURST;
+        let key = if packed { &ranges.pack_key } else { &ranges.disk_key };
+        if let Some(key) = key.clone().filter(|_| retain) {
             let epoch = ranges.blocks.epoch;
             let data = bytes.clone();
-            let cache = self.runtime.cache.clone();
-            // Publish outside decoder and session locks. A clear increments the
-            // epoch, including while this write is waiting on the blocking pool.
-            let _ = tokio::task::spawn_blocking(move || {
-                cache.write(
-                    &key,
-                    offset,
-                    &data,
-                    epoch,
-                    matches!(traffic, Traffic::Preload),
-                );
-            })
-            .await;
+            let cache = cache.clone();
+            let background = matches!(traffic, Traffic::Preload);
+            let write = move || cache.write(&key, offset, &data, epoch, background);
+            if packed {
+                // Backpressure only when all outstanding publication slots are occupied.
+                if let Ok(slot) = ranges.blocks.writers.clone().acquire_owned().await {
+                    tokio::task::spawn_blocking(move || { let _slot = slot; write(); });
+                }
+            } else {
+                let _ = tokio::task::spawn_blocking(write).await;
+            }
         }
-        Ok(bytes)
+        Ok(bytes.slice(..length.min(BURST)))
     }
 
     pub(super) async fn preload(&self, source: &Source) -> bool {
@@ -574,7 +620,7 @@ impl SmoothSource {
             offsets.dedup();
         }
         for offset in offsets.into_iter().take((PRELOAD_BYTES / BLOCK) as usize) {
-            self.block(source, ranges, offset, Traffic::Preload).await?;
+            self.block(source, ranges, offset, Traffic::Preload, 0).await?;
         }
         Ok(())
     }
@@ -690,14 +736,19 @@ impl SmoothSource {
                     return Err(stream_error());
                 };
                 let bytes = tokio::select! {
-                    result = smooth.block(&source, ranges, offset, Traffic::Audio) => result.map_err(|_| stream_error())?,
+                    result = smooth.block(&source, ranges, offset, Traffic::Audio, end) => result.map_err(|_| stream_error())?,
                     _ = revoked.changed() => return Err(stream_error()),
                 };
                 if !source_allowed(&source) {
                     return Err(stream_error());
                 }
+                if offset + BLOCK >= ranges.length {
+                    // Complete publication before a new bridge reopens this recording.
+                    let _ = ranges.blocks.writers.acquire_many(WRITE_SLOTS).await;
+                }
                 let from = start.saturating_sub(offset) as usize;
                 let to = (end - offset).min(bytes.len() as u64) as usize;
+                source.metrics.delivered_bytes.fetch_add((to - from) as u64, Ordering::Relaxed);
                 Ok(bytes.slice(from..to))
             }
         };
@@ -759,6 +810,7 @@ impl SmoothSource {
                         return Ok(None);
                     };
                     budget.record(Traffic::Audio, bytes.len());
+                    source.metrics.delivered_bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     if let Some(smooth) = &source.smooth {
                         smooth.note_first_data("network");
                     }
@@ -1189,6 +1241,7 @@ mod tests {
                 let hot = bridge(&url, Some(&reopened), rate);
                 let (bytes, first) = download(&hot, None).await;
                 assert_eq!(bytes, upstream.bytes);
+                assert_eq!(hot.metrics().delivered_bytes.load(Ordering::Relaxed), length as u64);
                 assert_eq!(sample(&format!("{label}_restart"), &upstream, first).0, 1);
                 let probe = reopened.budget.totals.probe.load(Ordering::Relaxed);
                 assert_eq!(probe, 1);
@@ -1197,6 +1250,7 @@ mod tests {
                 let preload = bridge(&url, Some(&reopened), rate);
                 upstream.etag.fetch_add(1, Ordering::Relaxed);
                 assert!(preload.preload().await);
+                assert_eq!(preload.metrics().delivered_bytes.load(Ordering::Relaxed), 0);
                 let preloaded = sample(&format!("{label}_prefetch"), &upstream, 0).0;
                 let promoted = bridge(&url, Some(&reopened), rate);
                 let (bytes, first) = download(&promoted, None).await;
@@ -1207,6 +1261,46 @@ mod tests {
                 let _ = reopened.cache.clear();
                 server.abort();
             }
+        });
+    }
+
+    #[test]
+    fn unrestricted_ranges_pack_after_startup_and_reopen_under_game_limit() {
+        tauri::async_runtime::block_on(async {
+            let (upstream, url, server) = fixture(64 * BURST, false, 5).await;
+            let root = std::env::temp_dir().join(format!("qmg-pack-{}", uuid::Uuid::new_v4()));
+            let cold = runtime(root.clone());
+            let player = bridge(&url, Some(&cold), 320_000);
+            assert_eq!(download(&player, None).await.0, upstream.bytes);
+            let files = std::fs::read_dir(&root).unwrap().flatten()
+                .filter(|e| e.path().extension().is_some_and(|v| v == "blk")).count();
+            assert_eq!(files, 15);
+            assert_eq!(upstream.requests.lock().unwrap().len(), 16);
+            drop(player);
+            drop(cold);
+            let hot = runtime(root.clone());
+            hot.cache.configure_game_mode(true, 64).unwrap();
+            let player = bridge(&url, Some(&hot), 320_000);
+            assert_eq!(download(&player, Some("bytes=145678-156789")).await.0, upstream.bytes.slice(145678..156790));
+            assert_eq!(download(&player, None).await.0, upstream.bytes);
+            assert_eq!(upstream.requests.lock().unwrap().len(), 17);
+            drop(player);
+
+            // A damaged pack must never satisfy a seek or poison other ranges.
+            let pack = std::fs::read_dir(&root).unwrap().flatten()
+                .find(|e| e.metadata().unwrap().len() == PACK + 32).unwrap().path();
+            std::fs::write(pack, vec![0u8; PACK as usize + 32]).unwrap();
+            drop(hot);
+            let hot = runtime(root.clone());
+            hot.cache.configure_game_mode(false, 64).unwrap();
+            let player = bridge(&url, Some(&hot), 320_000);
+            assert_eq!(download(&player, None).await.0, upstream.bytes);
+            assert_eq!(upstream.requests.lock().unwrap().len(), 19);
+            server.abort();
+            hot.cache.clear();
+            drop(player);
+            drop(hot);
+            let _ = std::fs::remove_dir_all(root);
         });
     }
 
@@ -1307,6 +1401,7 @@ mod tests {
             let start = Instant::now();
             let (bytes, first) = download(&smooth, Some("bytes=0-")).await;
             assert_eq!(bytes, upstream.bytes);
+            assert_eq!(smooth.metrics().delivered_bytes.load(Ordering::Relaxed), bytes.len() as u64);
             assert_eq!(
                 sample("ignored_200_smooth", &upstream, first).0,
                 upstream.bytes.len()

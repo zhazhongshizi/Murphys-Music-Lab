@@ -158,7 +158,8 @@ def test_write_auth_and_read_semantics_are_distinct() -> None:
             assert contract["access"] == "ready"
     assert CONSTANTS["methods"]["auth.credential.refresh"]["providers"] == ["netease"]
     assert CONSTANTS["capabilities"]["bilibili"]["qualities"] == ["auto", "aac"]
-    assert not CONSTANTS["capabilities"]["bilibili"]["lyrics"]
+    assert CONSTANTS["capabilities"]["bilibili"]["lyrics"]
+    assert CONSTANTS["methods"]["subtitles.get"]["providers"] == ["bilibili"]
     for profile in CONSTANTS["capabilities"].values():
         assert "playlist.create" not in profile["writeActions"]
         assert "playlist.delete" not in profile["writeActions"]

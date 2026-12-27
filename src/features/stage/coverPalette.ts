@@ -1,9 +1,56 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import { acquireCoverObjectUrl, type CoverObjectUrlLease } from "../../backend/coverAdapter";
+import { SmartCoverColorAccumulator, type SmartCoverColor } from "../appearance/smartCoverColors";
+import type { MonetCoverSeed, RgbTuple } from "../appearance/types";
 
 export type CoverTone = "dark" | "light";
 export type ImmersiveLyricTheme = "light" | "dark" | "auto";
+export type CoverAnalysisSource =
+  | "image"
+  | "transparent"
+  | "error"
+  | "none"
+  | "empty"
+  | "legacy-cache";
+
+export interface CoverAnalysis {
+  readonly source: CoverAnalysisSource;
+  readonly key: string;
+  readonly primaryRaw: RgbTuple | null;
+  readonly accentRaw: RgbTuple | null;
+  readonly averageRgb: RgbTuple | null;
+  readonly tone: CoverTone;
+  readonly primaryCoverage: number;
+  readonly accentCoverage: number;
+  /** Perceptual color families used only by the smart appearance matcher. */
+  readonly smartColors?: readonly SmartCoverColor[];
+  /** Official Material Color Utilities 128px seed cached when Monet mode is active. */
+  readonly monetSeed?: MonetCoverSeed;
+}
+
+export const MONET_CANVAS_SIZE = 128;
+
+export type MonetSeedExtractor = (
+  rgba: Uint8ClampedArray,
+  signal?: AbortSignal,
+) => Promise<MonetCoverSeed>;
+
+export interface CoverPaletteBundle {
+  readonly palette: CoverPalette;
+  readonly analysis: CoverAnalysis;
+}
+
+export type CoverAnalysisState =
+  | { readonly kind: "empty" }
+  | { readonly kind: "holding"; readonly heldAnalysis: CoverAnalysis }
+  | { readonly kind: "pending" }
+  | { readonly kind: "image"; readonly analysis: CoverAnalysis }
+  | {
+      readonly kind: "fallback";
+      readonly reason: "no-cover" | "transparent" | "error" | "legacy-cache";
+      readonly fallbackAccent?: string;
+    };
 
 export interface SurfaceTokens {
   readonly surfaceBase: string;
@@ -71,17 +118,25 @@ export interface PaletteTrack {
 }
 
 const paletteCache = new Map<string, CoverPalette>();
+const analysisCache = new Map<string, CoverAnalysis>();
 
 export function getCachedPalette(key: string): CoverPalette | undefined {
   return paletteCache.get(key);
 }
 
+export function getCachedCoverAnalysis(key: string): CoverAnalysis | undefined {
+  return analysisCache.get(key);
+}
+
 export function setCachedPalette(key: string, palette: CoverPalette): void {
   paletteCache.set(key, palette);
+  // Legacy test injection must never fabricate real-image analysis features.
+  analysisCache.delete(key);
 }
 
 export function clearPaletteCache(): void {
   paletteCache.clear();
+  analysisCache.clear();
 }
 
 /**
@@ -324,15 +379,19 @@ interface ColorBucket {
   l: number;
 }
 
+export const SMART_COVER_PENDING_GRACE_MS = 350;
+export const ACCENT_MIN_COVERAGE = 0.02;
+
 /**
- * Extracts representative colors from pixel data (RGBA Array or ImageData).
+ * Extracts both native CoverPalette and raw pre-boost image analysis in a single pixel pass.
  */
-export function extractPaletteFromPixels(
+export function extractPaletteBundleFromPixels(
   data: Uint8ClampedArray | Uint8Array,
   length: number,
   width = 32,
-  height = 32
-): CoverPalette {
+  height = 32,
+  analysisKey = "pixels",
+): CoverPaletteBundle {
   const buckets = new Map<string, ColorBucket>();
   const topBuckets = new Map<string, ColorBucket>();
   let validPixelCount = 0;
@@ -341,6 +400,7 @@ export function extractPaletteFromPixels(
   let toneRSum = 0;
   let toneGSum = 0;
   let toneBSum = 0;
+  const smartColors = new SmartCoverColorAccumulator();
 
   const topThreshold = Math.floor(height * 0.38);
 
@@ -354,6 +414,7 @@ export function extractPaletteFromPixels(
     const r = data[i]!;
     const g = data[i + 1]!;
     const b = data[i + 2]!;
+    smartColors.add(r, g, b);
 
     tonePixelCount += 1;
     toneRSum += r;
@@ -395,8 +456,23 @@ export function extractPaletteFromPixels(
     }
   }
 
+  const smartColorFeatures = smartColors.finish();
+
   if (tonePixelCount === 0) {
-    return DEFAULT_PALETTE;
+    return {
+      palette: DEFAULT_PALETTE,
+      analysis: {
+        source: "transparent",
+        key: analysisKey,
+        primaryRaw: null,
+        accentRaw: null,
+        averageRgb: null,
+        tone: "dark",
+        primaryCoverage: 0,
+        accentCoverage: 0,
+        smartColors: smartColorFeatures,
+      },
+    };
   }
 
   const averageRgb: [number, number, number] = [
@@ -409,13 +485,27 @@ export function extractPaletteFromPixels(
   if (validPixelCount === 0 || buckets.size === 0) {
     const average = formatRgb(averageRgb);
     const tone = coverToneFromLuminance(averageLuminance, averageLuminance);
-    return tone === "light"
+    const palette = tone === "light"
       ? {
           ...DEFAULT_PALETTE,
           tone,
           surface: deriveSurfaceTokens(average),
         }
       : DEFAULT_PALETTE;
+    return {
+      palette,
+      analysis: {
+        source: "image",
+        key: analysisKey,
+        primaryRaw: averageRgb,
+        accentRaw: averageRgb,
+        averageRgb,
+        tone,
+        primaryCoverage: 1,
+        accentCoverage: 1,
+        smartColors: smartColorFeatures,
+      },
+    };
   }
 
   const bucketList = Array.from(buckets.values());
@@ -434,11 +524,12 @@ export function extractPaletteFromPixels(
   });
 
   const vibrantBucket = vibrantScored[0] ?? dominant;
-  let vibrantRgb: [number, number, number] = [
+  const preBoostAccentRgb: [number, number, number] = [
     Math.round(vibrantBucket.rSum / vibrantBucket.count),
     Math.round(vibrantBucket.gSum / vibrantBucket.count),
     Math.round(vibrantBucket.bSum / vibrantBucket.count),
   ];
+  let vibrantRgb: [number, number, number] = [...preBoostAccentRgb];
 
   const [, vs, vl] = rgbToHsl(...vibrantRgb);
   if (vs < 0.18) {
@@ -463,13 +554,44 @@ export function extractPaletteFromPixels(
     topRgb = hslToRgb((ah + 15) % 360, Math.min(0.6, as * 0.8), 0.26);
   }
 
-  return buildPalette(
+  const palette = buildPalette(
     formatRgb(primaryRgb),
     formatRgb(vibrantRgb),
     formatRgb(ambientRgb),
     formatRgb(topRgb),
     averageLuminance,
   );
+
+  const primaryCoverage = dominant.count / tonePixelCount;
+  const accentCoverage = vibrantBucket.count / tonePixelCount;
+  const effectiveAccentRaw = accentCoverage < ACCENT_MIN_COVERAGE ? primaryRgb : preBoostAccentRgb;
+
+  return {
+    palette,
+    analysis: {
+      source: "image",
+      key: analysisKey,
+      primaryRaw: primaryRgb,
+      accentRaw: effectiveAccentRaw,
+      averageRgb,
+      tone: palette.tone,
+      primaryCoverage,
+      accentCoverage,
+      smartColors: smartColorFeatures,
+    },
+  };
+}
+
+/**
+ * Extracts representative colors from pixel data (RGBA Array or ImageData).
+ */
+export function extractPaletteFromPixels(
+  data: Uint8ClampedArray | Uint8Array,
+  length: number,
+  width = 32,
+  height = 32,
+): CoverPalette {
+  return extractPaletteBundleFromPixels(data, length, width, height).palette;
 }
 
 function createAbortError(): Error {
@@ -485,19 +607,61 @@ function isAbortError(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && (error as { name?: unknown }).name === "AbortError");
 }
 
-/**
- * Extracts colors from an image element or Object URL.
- */
-export async function extractPaletteFromImageUrl(
+function errorBundle(fallbackAccent: string | undefined, analysisKey: string): CoverPaletteBundle {
+  const palette = fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE;
+  return {
+    palette,
+    analysis: {
+      source: "error",
+      key: analysisKey,
+      primaryRaw: null,
+      accentRaw: null,
+      averageRgb: null,
+      tone: palette.tone,
+      primaryCoverage: 0,
+      accentCoverage: 0,
+      smartColors: [],
+    },
+  };
+}
+
+interface SampledCoverResult {
+  readonly bundle: CoverPaletteBundle;
+  readonly monetPixels?: Uint8ClampedArray;
+}
+
+function captureMonetCanvasPixels(img: HTMLImageElement): Uint8ClampedArray | undefined {
+  try {
+    const monetCanvas = document.createElement("canvas");
+    monetCanvas.width = MONET_CANVAS_SIZE;
+    monetCanvas.height = MONET_CANVAS_SIZE;
+    const monetCtx = monetCanvas.getContext("2d", { willReadFrequently: true });
+    if (!monetCtx) return undefined;
+    if ("imageSmoothingEnabled" in monetCtx) {
+      monetCtx.imageSmoothingEnabled = true;
+    }
+    if ("imageSmoothingQuality" in monetCtx) {
+      monetCtx.imageSmoothingQuality = "high";
+    }
+    monetCtx.drawImage(img, 0, 0, MONET_CANVAS_SIZE, MONET_CANVAS_SIZE);
+    return monetCtx.getImageData(0, 0, MONET_CANVAS_SIZE, MONET_CANVAS_SIZE).data;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sampleCoverFromImageUrl(
   url: string,
-  fallbackAccent?: string,
-  signal?: AbortSignal,
-): Promise<CoverPalette> {
+  fallbackAccent: string | undefined,
+  signal: AbortSignal | undefined,
+  analysisKey: string,
+  captureMonetPixels: boolean,
+): Promise<SampledCoverResult> {
   if (signal?.aborted) {
     throw createAbortError();
   }
   if (typeof document === "undefined") {
-    return fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE;
+    return { bundle: errorBundle(fallbackAccent, analysisKey) };
   }
 
   return new Promise((resolve, reject) => {
@@ -529,7 +693,7 @@ export async function extractPaletteFromImageUrl(
       settled = true;
       cleanup();
       img.src = "";
-      resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
+      resolve({ bundle: errorBundle(fallbackAccent, analysisKey) });
     }, 2500);
 
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -548,16 +712,26 @@ export async function extractPaletteFromImageUrl(
         canvas.height = 32;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) {
-          resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
+          resolve({ bundle: errorBundle(fallbackAccent, analysisKey) });
           return;
         }
 
         ctx.drawImage(img, 0, 0, 32, 32);
         const imageData = ctx.getImageData(0, 0, 32, 32);
-        const palette = extractPaletteFromPixels(imageData.data, imageData.data.length, 32, 32);
-        resolve(palette);
+        const bundle = extractPaletteBundleFromPixels(
+          imageData.data,
+          imageData.data.length,
+          32,
+          32,
+          analysisKey,
+        );
+        const monetPixels =
+          captureMonetPixels && bundle.analysis.source === "image"
+            ? captureMonetCanvasPixels(img)
+            : undefined;
+        resolve({ bundle, monetPixels });
       } catch {
-        resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
+        resolve({ bundle: errorBundle(fallbackAccent, analysisKey) });
       }
     };
 
@@ -569,7 +743,7 @@ export async function extractPaletteFromImageUrl(
       }
       settled = true;
       cleanup();
-      resolve(fallbackAccent ? derivePaletteFromAccent(fallbackAccent) : DEFAULT_PALETTE);
+      resolve({ bundle: errorBundle(fallbackAccent, analysisKey) });
     };
 
     if (signal?.aborted) {
@@ -579,6 +753,107 @@ export async function extractPaletteFromImageUrl(
 
     img.src = url;
   });
+}
+
+async function sampleMonetPixelsFromImageUrl(
+  url: string,
+  signal?: AbortSignal,
+): Promise<Uint8ClampedArray | null> {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+      img.onload = null;
+      img.onerror = null;
+    };
+
+    const finishAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = "";
+      reject(createAbortError());
+    };
+
+    const onAbort = () => {
+      finishAbort();
+    };
+
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      img.src = "";
+      resolve(null);
+    }, 2500);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    img.onload = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        finishAbort();
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(captureMonetCanvasPixels(img) ?? null);
+    };
+
+    img.onerror = () => {
+      if (settled) return;
+      if (signal?.aborted) {
+        finishAbort();
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(null);
+    };
+
+    if (signal?.aborted) {
+      finishAbort();
+      return;
+    }
+
+    img.src = url;
+  });
+}
+
+/**
+ * Extracts both native palette and raw analysis from an image URL.
+ */
+export async function extractPaletteBundleFromImageUrl(
+  url: string,
+  fallbackAccent?: string,
+  signal?: AbortSignal,
+  analysisKey = url,
+): Promise<CoverPaletteBundle> {
+  const sampled = await sampleCoverFromImageUrl(url, fallbackAccent, signal, analysisKey, false);
+  return sampled.bundle;
+}
+
+/**
+ * Extracts colors from an image element or Object URL.
+ */
+export async function extractPaletteFromImageUrl(
+  url: string,
+  fallbackAccent?: string,
+  signal?: AbortSignal,
+): Promise<CoverPalette> {
+  const bundle = await extractPaletteBundleFromImageUrl(url, fallbackAccent, signal);
+  return bundle.palette;
 }
 
 export function getCoverPaletteStyle(palette: CoverPalette, intensityValue: number): CSSProperties {
@@ -688,10 +963,34 @@ export function deriveImmersiveLyricTokens(
 
 export interface UseCoverPaletteOptions {
   readonly enabled?: boolean;
+  readonly trackPending?: boolean;
+  readonly monetExtractor?: MonetSeedExtractor;
+}
+
+function analysisStateFromCache(track: PaletteTrack | null): CoverAnalysisState {
+  if (!track) return { kind: "empty" };
+  if (!track.coverCacheKey) {
+    return { kind: "fallback", reason: "no-cover", fallbackAccent: track.accent };
+  }
+  const cacheKey = track.coverCacheKey;
+  const cachedAnalysis = analysisCache.get(cacheKey);
+  if (cachedAnalysis) {
+    if (cachedAnalysis.source === "image") {
+      return { kind: "image", analysis: cachedAnalysis };
+    }
+    if (cachedAnalysis.source === "transparent") {
+      return { kind: "fallback", reason: "transparent", fallbackAccent: track.accent };
+    }
+    return { kind: "fallback", reason: "error", fallbackAccent: track.accent };
+  }
+  if (paletteCache.has(cacheKey)) {
+    return { kind: "fallback", reason: "legacy-cache", fallbackAccent: track.accent };
+  }
+  return { kind: "pending" };
 }
 
 /**
- * React hook to observe and resolve the cover palette for the active track.
+ * React hook to observe and resolve the cover palette and raw analysis for the active track.
  */
 export function useCoverPalette(
   track: PaletteTrack | null,
@@ -699,26 +998,119 @@ export function useCoverPalette(
   options?: UseCoverPaletteOptions,
 ) {
   const enabled = options?.enabled ?? true;
+  const trackPending = options?.trackPending ?? false;
+  const monetExtractor = options?.monetExtractor;
+  const requestEpochRef = useRef(0);
+  const heldAnalysisRef = useRef<CoverAnalysis | null>(null);
+
   const [palette, setPalette] = useState<CoverPalette>(() => {
     if (!track) return DEFAULT_PALETTE;
     const cacheKey = track.coverCacheKey || track.id;
     return paletteCache.get(cacheKey) || derivePaletteFromAccent(track.accent);
   });
 
+  const [analysisState, setAnalysisState] = useState<CoverAnalysisState>(() => {
+    const initial = analysisStateFromCache(track);
+    if (initial.kind === "image") {
+      heldAnalysisRef.current = initial.analysis;
+    }
+    return initial;
+  });
+
   useEffect(() => {
     if (!enabled) {
+      heldAnalysisRef.current = null;
       return;
     }
 
     if (!track) {
+      heldAnalysisRef.current = null;
       setPalette(DEFAULT_PALETTE);
+      setAnalysisState({ kind: "empty" });
       return;
     }
 
     const cacheKey = track.coverCacheKey || track.id;
-    const cached = paletteCache.get(cacheKey);
-    if (cached) {
-      setPalette(cached);
+    const cachedPalette = paletteCache.get(cacheKey);
+    const cachedAnalysis = track.coverCacheKey ? analysisCache.get(track.coverCacheKey) : undefined;
+
+    if (cachedPalette) {
+      setPalette(cachedPalette);
+      if (cachedAnalysis) {
+        if (cachedAnalysis.source === "image") {
+          heldAnalysisRef.current = cachedAnalysis;
+          setAnalysisState({ kind: "image", analysis: cachedAnalysis });
+          if (!monetExtractor || cachedAnalysis.monetSeed || !track.coverCacheKey) {
+            return;
+          }
+          // One-time lazy upgrade for covers previously sampled at 32×32 before Monet was active.
+          const upgradeEpoch = ++requestEpochRef.current;
+          const controller = new AbortController();
+          let active = true;
+          const coverKey = track.coverCacheKey;
+
+          void (async () => {
+            let lease: CoverObjectUrlLease | null = null;
+            let pixels128: Uint8ClampedArray | null = null;
+            try {
+              lease = await acquireCoverObjectUrl(coverKey, {
+                signal: controller.signal,
+              });
+              if (!active || controller.signal.aborted || upgradeEpoch !== requestEpochRef.current) {
+                return;
+              }
+              pixels128 = await sampleMonetPixelsFromImageUrl(lease.url, controller.signal);
+            } catch (error) {
+              if (!active || controller.signal.aborted || isAbortError(error) || upgradeEpoch !== requestEpochRef.current) {
+                return;
+              }
+              return;
+            } finally {
+              lease?.release();
+              lease = null;
+            }
+
+            if (!pixels128 || !active || controller.signal.aborted || upgradeEpoch !== requestEpochRef.current) {
+              return;
+            }
+
+            try {
+              const monetSeed = await monetExtractor(pixels128, controller.signal);
+              if (!active || controller.signal.aborted || upgradeEpoch !== requestEpochRef.current) {
+                return;
+              }
+              const latestCached = analysisCache.get(coverKey);
+              if (latestCached && latestCached.source === "image") {
+                const upgraded: CoverAnalysis = { ...latestCached, monetSeed };
+                analysisCache.set(coverKey, upgraded);
+                heldAnalysisRef.current = upgraded;
+                setAnalysisState({ kind: "image", analysis: upgraded });
+              }
+            } catch {
+              // Ignore aborts or non-fatal Monet upgrade errors; existing 32×32 analysis remains intact.
+            }
+          })();
+
+          return () => {
+            active = false;
+            controller.abort();
+          };
+        } else {
+          heldAnalysisRef.current = null;
+          setAnalysisState({
+            kind: "fallback",
+            reason: cachedAnalysis.source === "transparent" ? "transparent" : "error",
+            fallbackAccent: track.accent,
+          });
+        }
+      } else {
+        heldAnalysisRef.current = null;
+        setAnalysisState({
+          kind: "fallback",
+          reason: track.coverCacheKey ? "legacy-cache" : "no-cover",
+          fallbackAccent: track.accent,
+        });
+      }
       return;
     }
 
@@ -727,53 +1119,139 @@ export function useCoverPalette(
 
     if (!track.coverCacheKey) {
       paletteCache.set(cacheKey, fallback);
+      heldAnalysisRef.current = null;
+      setAnalysisState({
+        kind: "fallback",
+        reason: "no-cover",
+        fallbackAccent: track.accent,
+      });
       return;
     }
 
+    const requestEpoch = ++requestEpochRef.current;
     const controller = new AbortController();
     let active = true;
+    let pendingTimer: number | null = null;
+
+    if (heldAnalysisRef.current) {
+      setAnalysisState({ kind: "holding", heldAnalysis: heldAnalysisRef.current });
+      if (trackPending) {
+        pendingTimer = window.setTimeout(() => {
+          pendingTimer = null;
+          if (!active || controller.signal.aborted || requestEpoch !== requestEpochRef.current) {
+            return;
+          }
+          heldAnalysisRef.current = null;
+          setAnalysisState({ kind: "pending" });
+        }, SMART_COVER_PENDING_GRACE_MS);
+      }
+    } else {
+      setAnalysisState({ kind: "pending" });
+    }
+
+    const clearPendingTimer = () => {
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+    };
 
     void (async () => {
       let lease: CoverObjectUrlLease | null = null;
+      let sampled: SampledCoverResult;
       try {
-        lease = await acquireCoverObjectUrl(track.coverCacheKey!, {
-          signal: controller.signal,
-        });
-        if (!active || controller.signal.aborted) {
+        try {
+          lease = await acquireCoverObjectUrl(track.coverCacheKey!, {
+            signal: controller.signal,
+          });
+          if (!active || controller.signal.aborted || requestEpoch !== requestEpochRef.current) {
+            return;
+          }
+          sampled = await sampleCoverFromImageUrl(
+            lease.url,
+            track.accent,
+            controller.signal,
+            track.coverCacheKey!,
+            Boolean(monetExtractor),
+          );
+        } finally {
+          lease?.release();
+          lease = null;
+        }
+        if (!active || controller.signal.aborted || requestEpoch !== requestEpochRef.current) {
           return;
         }
-        const extracted = await extractPaletteFromImageUrl(
-          lease.url,
-          track.accent,
-          controller.signal,
-        );
-        if (!active || controller.signal.aborted) {
-          return;
+
+        let finalAnalysis = sampled.bundle.analysis;
+        if (monetExtractor && sampled.monetPixels && finalAnalysis.source === "image") {
+          try {
+            const monetSeed = await monetExtractor(sampled.monetPixels, controller.signal);
+            if (!active || controller.signal.aborted || requestEpoch !== requestEpochRef.current) {
+              return;
+            }
+            finalAnalysis = { ...finalAnalysis, monetSeed };
+          } catch (monetError) {
+            if (!active || controller.signal.aborted || isAbortError(monetError) || requestEpoch !== requestEpochRef.current) {
+              return;
+            }
+            // Non-abort Monet failure degrades cleanly without breaking 32×32 palette/analysis.
+          }
         }
-        paletteCache.set(cacheKey, extracted);
-        setPalette(extracted);
+
+        clearPendingTimer();
+        paletteCache.set(cacheKey, sampled.bundle.palette);
+        analysisCache.set(track.coverCacheKey!, finalAnalysis);
+        setPalette(sampled.bundle.palette);
+        if (finalAnalysis.source === "image") {
+          heldAnalysisRef.current = finalAnalysis;
+          setAnalysisState({ kind: "image", analysis: finalAnalysis });
+        } else {
+          heldAnalysisRef.current = null;
+          setAnalysisState({
+            kind: "fallback",
+            reason: finalAnalysis.source === "transparent" ? "transparent" : "error",
+            fallbackAccent: track.accent,
+          });
+        }
       } catch (error) {
-        if (!active || controller.signal.aborted || isAbortError(error)) {
+        if (!active || controller.signal.aborted || isAbortError(error) || requestEpoch !== requestEpochRef.current) {
           return;
         }
+        clearPendingTimer();
         paletteCache.set(cacheKey, fallback);
-      } finally {
-        lease?.release();
-        lease = null;
+        const errAnalysis: CoverAnalysis = {
+          source: "error",
+          key: track.coverCacheKey!,
+          primaryRaw: null,
+          accentRaw: null,
+          averageRgb: null,
+          tone: fallback.tone,
+          primaryCoverage: 0,
+          accentCoverage: 0,
+        };
+        analysisCache.set(track.coverCacheKey!, errAnalysis);
+        heldAnalysisRef.current = null;
+        setAnalysisState({
+          kind: "fallback",
+          reason: "error",
+          fallbackAccent: track.accent,
+        });
       }
     })();
 
     return () => {
       active = false;
+      clearPendingTimer();
       controller.abort();
     };
-  }, [track?.id, track?.coverCacheKey, track?.accent, enabled]);
+  }, [track?.id, track?.coverCacheKey, track?.accent, enabled, trackPending, monetExtractor]);
 
   const intensityValue = GLOW_INTENSITY_VALUES[intensityLevel];
   const style = useMemo(() => getCoverPaletteStyle(palette, intensityValue), [palette, intensityValue]);
 
   return {
     palette,
+    analysisState,
     intensityValue,
     intensityLevel,
     style,

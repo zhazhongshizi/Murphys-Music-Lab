@@ -6,10 +6,8 @@ use crate::{
 #[tauri::command]
 pub(crate) fn auth_status(state: State<'_, AppState>) -> AuthSnapshot {
     if let Some(host) = &state.provider {
-        return host
-            .account()
-            .map(|a| AuthSnapshot::authenticated(Some(a)))
-            .unwrap_or_else(AuthSnapshot::signed_out);
+        host.resume_on_demand();
+        return host.auth_snapshot();
     }
     state
         .auth_snapshot
@@ -26,9 +24,7 @@ pub(crate) async fn auth_recover(state: State<'_, AppState>) -> Result<AuthSnaps
     let auth = state.auth.clone().ok_or_else(provider_unavailable)?;
     let recovered = run_auth_blocking(move || auth.recover()).await?;
     let snapshot = if let Some(host) = &state.provider {
-        host.account()
-            .map(|a| AuthSnapshot::authenticated(Some(a)))
-            .unwrap_or_else(AuthSnapshot::signed_out)
+        host.auth_snapshot()
     } else {
         match recovered {
             RecoveryState::SignedOut => AuthSnapshot::signed_out(),

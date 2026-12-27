@@ -17,9 +17,10 @@ import { ShortcutSettings } from "../player/ShortcutSettings";
 
 import { isPlaybackQuality, PLAYBACK_QUALITY_OPTIONS } from "../../contracts/settings";
 import { playerActions, usePlayerSelector } from "../player/playerStore";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
 
 type Choice = { value: string | number; label: string; disabled?: boolean };
-type SettingsSection = "quality" | "details" | "playback" | "account" | "shortcuts";
+type SettingsSection = "quality" | "details" | "playback" | "account" | "shortcuts" | "appearance";
 
 function ChoiceField({
   label,
@@ -85,6 +86,7 @@ const sections: readonly { id: SettingsSection; label: string; index: string }[]
   { id: "playback", label: "播放设置", index: "03" },
   { id: "account", label: "账号与界面", index: "04" },
   { id: "shortcuts", label: "快捷键设置", index: "05" },
+  { id: "appearance", label: "色彩与材质", index: "06" },
 ];
 
 function DefaultQualitySetting() {
@@ -112,6 +114,9 @@ function DefaultQualitySetting() {
 export function RhineSettingsPanel({
   settings,
   backLabel,
+  colorLabOpen = false,
+  colorLabFocusToken = 0,
+  onOpenColorLab,
   onQualityChange,
   onRendererChange,
   onFrameLimitChange,
@@ -125,6 +130,9 @@ export function RhineSettingsPanel({
 }: {
   settings: RhineSettings;
   backLabel: string;
+  colorLabOpen?: boolean;
+  colorLabFocusToken?: number;
+  onOpenColorLab?: () => void;
   onQualityChange: (quality: RenderQuality) => void;
   onRendererChange: (renderer: ArchiveRenderer) => void;
   onFrameLimitChange: (frameLimit: RhineFrameLimit) => void;
@@ -137,13 +145,24 @@ export function RhineSettingsPanel({
   onExit: () => void;
 }) {
   const titleId = useId();
+  const appearance = useAppearanceContext();
   const [section, setSection] = useState<SettingsSection>("quality");
   const backButton = useRef<HTMLButtonElement>(null);
+  const appearanceButtonRef = useRef<HTMLButtonElement>(null);
+  const initialFocusTokenRef = useRef(colorLabFocusToken);
   const preset = matchingPreset(settings.quality);
   const superMode = settings.superPerformance;
   const is2D = settings.renderer === "canvas2d";
 
   useEffect(() => { backButton.current?.focus(); }, []);
+
+  useEffect(() => {
+    if (colorLabOpen) return;
+    if (colorLabFocusToken !== initialFocusTokenRef.current) {
+      initialFocusTokenRef.current = colorLabFocusToken;
+      appearanceButtonRef.current?.focus();
+    }
+  }, [colorLabOpen, colorLabFocusToken]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     if (event.key === "Escape" && !event.nativeEvent.isComposing) {
@@ -165,10 +184,20 @@ export function RhineSettingsPanel({
     <div className="rhine-settings-layout">
       <nav className="rhine-settings-nav" aria-label="设置分组">
         <span className="rhine-eyebrow">SETTINGS INDEX</span>
-        {sections.map(item => <button key={item.id} type="button" aria-current={section === item.id ? "page" : undefined}
-          onClick={() => setSection(item.id)}><small>{item.index}</small><span>{item.label}</span></button>)}
+        {sections.filter((item) => item.id !== "appearance" || appearance !== null).map(item => <button key={item.id} ref={item.id === "appearance" ? appearanceButtonRef : undefined} type="button" aria-current={item.id !== "appearance" && section === item.id ? "page" : undefined}
+          onClick={() => {
+            if (item.id === "appearance" && onOpenColorLab) {
+              onOpenColorLab();
+              return;
+            }
+            setSection(item.id);
+          }}><small>{item.index}</small><span>{item.label}</span></button>)}
       </nav>
-      <div className="rhine-settings-content" role="region" aria-labelledby={titleId}>
+      <div
+        className="rhine-settings-content"
+        role="region"
+        aria-labelledby={titleId}
+      >
         {section === "quality" && <section className="rhine-settings-section">
           <div className="rhine-settings-section-heading">
             <div><p className="rhine-eyebrow">01 / QUALITY PROFILE</p><h2 id={titleId}>性能画质</h2></div>

@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { AlbumArtwork, type ArtworkTrack } from "./AlbumArtwork";
 import "./hero-cover-flight.css";
 
-export type HeroCoverSlot = "stage" | "dock" | "lyrics";
+export type HeroCoverSlot = "stage" | "dock" | "lyrics" | "color-lab";
 
 interface SlotRectSnapshot {
   readonly left: number;
@@ -32,12 +32,14 @@ const SLOT_RADIUS_PX: Record<HeroCoverSlot, number> = {
   stage: 24,
   dock: 10,
   lyrics: 10,
+  "color-lab": 20,
 };
 
 const SLOT_SELECTORS: Record<HeroCoverSlot, string> = {
   stage: '.normal-view-layer--stage:not([aria-hidden="true"]) .stage__cover-column > .album-artwork',
   dock: '.player-bar[data-variant="dock"] .player-bar__track .album-artwork',
   lyrics: '.immersive-lyrics:not([data-closing="true"]) .immersive-lyrics__cover-btn .album-artwork',
+  "color-lab": '.color-lab:not([data-closing="true"]) [data-color-lab-cover="true"]',
 };
 
 function sampleDampedSpring(tNorm: number, omega0: number, zeta: number): number {
@@ -96,18 +98,27 @@ function querySlotSnapshot(slot: HeroCoverSlot, trackId: string): SlotRectSnapsh
   if (typeof document === "undefined") return null;
   const shell = document.querySelector<HTMLElement>(".app-shell.app-shell--normal");
   const root = shell ?? document;
-  const el = root.querySelector<HTMLElement>(SLOT_SELECTORS[slot]);
+  const el =
+    root.querySelector<HTMLElement>(SLOT_SELECTORS[slot]) ??
+    (slot === "color-lab" ? root.querySelector<HTMLElement>('.color-lab [data-color-lab-cover="true"]') : null);
   if (!el) return null;
   const rect = el.getBoundingClientRect();
   if (rect.width < 4 || rect.height < 4) return null;
   const img = el.querySelector<HTMLImageElement>("img.album-artwork__image");
   const imgSrc = img && img.complete && img.currentSrc ? img.currentSrc : img?.getAttribute("src") ?? null;
+  let radius = SLOT_RADIUS_PX[slot];
+  if (slot === "color-lab" && typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    const parsedRadius = Number.parseFloat(window.getComputedStyle(el).borderRadius);
+    if (Number.isFinite(parsedRadius) && parsedRadius >= 0) {
+      radius = parsedRadius;
+    }
+  }
   return {
     left: rect.left,
     top: rect.top,
     width: rect.width,
     height: rect.height,
-    radius: SLOT_RADIUS_PX[slot],
+    radius,
     imgSrc,
     trackId,
   };

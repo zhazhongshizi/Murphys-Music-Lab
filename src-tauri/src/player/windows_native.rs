@@ -1,3 +1,6 @@
+mod source_events;
+use source_events::*;
+
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -41,7 +44,22 @@ const DYNAMIC_LYRICS_EARLY_WAKE_BACKOFFS: [Duration; 3] = [
     Duration::from_millis(250),
 ];
 
+#[derive(Clone)]
+struct EventSender {
+    tx: Sender<NativePlayerEvent>,
+    listener: Arc<std::sync::OnceLock<thread::Thread>>,
+}
+
+impl EventSender {
+    fn send(&self, event: NativePlayerEvent) -> Result<(), mpsc::SendError<NativePlayerEvent>> {
+        self.tx.send(event)?;
+        if let Some(listener) = self.listener.get() { listener.unpark(); }
+        Ok(())
+    }
+}
+
 pub struct WindowsMediaPlayerEngine {
+    listener: Arc<std::sync::OnceLock<thread::Thread>>,
     commands: Sender<EngineMessage>,
     snapshot: Arc<RwLock<PlayerSnapshot>>,
     position_sample_in_flight: Arc<AtomicBool>,
@@ -52,7 +70,9 @@ pub struct WindowsMediaPlayerEngine {
 impl WindowsMediaPlayerEngine {
     pub fn new() -> Result<Self, PlayerError> {
         let (commands, command_receiver) = mpsc::channel();
-        let (events, event_receiver) = mpsc::channel();
+        let (tx, event_receiver) = mpsc::channel();
+        let listener = Arc::new(std::sync::OnceLock::new());
+        let events = EventSender { tx, listener: listener.clone() };
         let (startup, startup_receiver) = mpsc::sync_channel(1);
         let snapshot = Arc::new(RwLock::new(PlayerSnapshot::idle()));
         let position_sample_in_flight = Arc::new(AtomicBool::new(false));
@@ -77,6 +97,7 @@ impl WindowsMediaPlayerEngine {
             commands,
             snapshot,
             position_sample_in_flight,
+            listener,
             events: event_receiver,
             worker: Some(worker),
         })
@@ -117,11 +138,22 @@ impl PlayerEngine for WindowsMediaPlayerEngine {
     }
 
     fn handle(&mut self, command: PlayerCommand) -> Result<(), PlayerError> {
+        let transport = matches!(&command, PlayerCommand::Play | PlayerCommand::Pause
+            | PlayerCommand::Stop | PlayerCommand::Seek { .. }
+            | PlayerCommand::LoadRemote { .. } | PlayerCommand::LoadLocal { .. });
         let (reply, receiver) = mpsc::sync_channel(1);
         self.commands
             .send(EngineMessage::Command { command, reply })
             .map_err(|_| PlayerError::EngineStopped)?;
-        receiver.recv().unwrap_or(Err(PlayerError::EngineStopped))
+        let result = receiver.recv().unwrap_or(Err(PlayerError::EngineStopped));
+        if transport {
+            if let Some(listener) = self.listener.get() { listener.unpark(); }
+        }
+        result
+    }
+
+    fn set_event_worker(&self, worker: thread::Thread) {
+        let _ = self.listener.set(worker);
     }
 
     fn try_event(&self) -> Option<NativePlayerEvent> {
@@ -149,8 +181,29 @@ enum EngineMessage {
     },
     RecalibrateDynamicLyrics {
         generation: u64,
+        pending: Arc<AtomicBool>,
     },
     Shutdown,
+}
+
+// Recalibration reads the latest snapshot. During a burst of state callbacks
+// there only needs to be one outstanding wake-up for this source.
+#[derive(Clone)]
+struct LyricWake {
+    commands: Sender<EngineMessage>,
+    generation: u64,
+    pending: Arc<AtomicBool>,
+}
+
+impl LyricWake {
+    fn request(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel) {
+            let _ = self.commands.send(EngineMessage::RecalibrateDynamicLyrics {
+                generation: self.generation,
+                pending: self.pending.clone(),
+            });
+        }
+    }
 }
 
 struct EventTokens {
@@ -193,7 +246,7 @@ struct NativeWorker {
     player: MediaPlayer,
     commands: Sender<EngineMessage>,
     snapshot: Arc<RwLock<PlayerSnapshot>>,
-    events: Sender<NativePlayerEvent>,
+    events: EventSender,
     tokens: EventTokens,
     smtc: SystemMediaTransportControls,
     initial_timeline_duration_ms: Option<u64>,
@@ -353,7 +406,7 @@ impl NativeWorker {
     fn run(
         commands: Receiver<EngineMessage>,
         command_sender: Sender<EngineMessage>,
-        events: Sender<NativePlayerEvent>,
+        events: EventSender,
         startup: SyncSender<Result<(), PlayerError>>,
         snapshot: Arc<RwLock<PlayerSnapshot>>,
     ) {
@@ -425,7 +478,7 @@ impl NativeWorker {
 
     fn create(
         snapshot: Arc<RwLock<PlayerSnapshot>>,
-        events: Sender<NativePlayerEvent>,
+        events: EventSender,
         commands: Sender<EngineMessage>,
     ) -> Result<Self, PlayerError> {
         let player = MediaPlayer::new().map_err(|_| PlayerError::NativeUnavailable)?;
@@ -495,7 +548,8 @@ impl NativeWorker {
                 in_flight.store(false, Ordering::Release);
                 false
             }
-            EngineMessage::RecalibrateDynamicLyrics { generation } => {
+            EngineMessage::RecalibrateDynamicLyrics { generation, pending } => {
+                pending.store(false, Ordering::Release);
                 if self.current_generation_matches(generation) {
                     self.recalibrate_dynamic_lyrics(
                         Instant::now(),
@@ -866,6 +920,224 @@ impl NativeWorker {
         self.load_media_source(source, Some(storage_file), track, smtc_metadata)
     }
 
+    fn set_dynamic_lyrics(&mut self, generation: u64, lyrics_epoch: u64, timeline: SmtcLyricTimeline) -> Result<(), PlayerError> {
+        if self.current_generation_matches(generation) {
+            let accepted = if self.dynamic_lyrics.generation == generation
+                && lyrics_epoch_is_current(lyrics_epoch, self.dynamic_lyrics.lyrics_epoch)
+            {
+                self.dynamic_lyrics.set_timeline(lyrics_epoch, timeline);
+                self.clear_dynamic_lyrics_schedule();
+                true
+            } else {
+                false
+            };
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "[smtc-dynamic-lyrics] native timeline generation={generation} epoch={lyrics_epoch} accepted={accepted}"
+            );
+            if accepted {
+                let snapshot = self
+                    .snapshot
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                let _result = if matches!(
+                    snapshot.state,
+                    PlayerState::Idle | PlayerState::Ended | PlayerState::Failed
+                ) {
+                    self.clear_dynamic_lyrics_schedule();
+                    restore_normal_smtc_text_with(
+                        &mut self.dynamic_lyrics,
+                        generation,
+                        |title, artist, album| {
+                            update_smtc_music_properties(&self.smtc, title, artist, album)
+                        },
+                    )
+                } else {
+                    let now = Instant::now();
+                    match self.read_native_playback_sample() {
+                        Ok((native_state, position_ms)) => {
+                            update_if_current(&self.snapshot, generation, |state| {
+                                state.position_ms = position_ms;
+                            });
+                            let result = update_dynamic_smtc_text_with(
+                                &mut self.dynamic_lyrics,
+                                generation,
+                                position_ms,
+                                |title, artist, album| {
+                                    update_smtc_music_properties(
+                                        &self.smtc, title, artist, album,
+                                    )
+                                },
+                            );
+                            if snapshot.state == PlayerState::Playing
+                                && native_state == MediaPlaybackState::Playing
+                            {
+                                self.ensure_dynamic_lyrics_schedule(now, true);
+                            } else {
+                                self.clear_dynamic_lyrics_schedule();
+                            }
+                            result
+                        }
+                        Err(error) => {
+                            self.defer_dynamic_lyrics_to_watchdog(now, &snapshot);
+                            Err(error)
+                        }
+                    }
+                };
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "[smtc-dynamic-lyrics] native publish generation={generation} epoch={lyrics_epoch} result={_result:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn clear_dynamic_lyrics(&mut self, generation: u64, lyrics_epoch: u64) -> Result<(), PlayerError> {
+        if self.current_generation_matches(generation) {
+            let accepted = if self.dynamic_lyrics.generation == generation
+                && lyrics_epoch_is_current(lyrics_epoch, self.dynamic_lyrics.lyrics_epoch)
+            {
+                self.dynamic_lyrics.lyrics_epoch = lyrics_epoch;
+                self.dynamic_lyrics.timeline = None;
+                true
+            } else {
+                false
+            };
+            if accepted {
+                self.clear_dynamic_lyrics_schedule();
+                let position_ms = self
+                    .snapshot
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .position_ms;
+                let _ = update_dynamic_smtc_text_with(
+                    &mut self.dynamic_lyrics,
+                    generation,
+                    position_ms,
+                    |title, artist, album| {
+                        update_smtc_music_properties(&self.smtc, title, artist, album)
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_playback(&mut self) -> Result<(), PlayerError> {
+        self.initial_timeline_duration_ms = None;
+        self.clear_smtc_artwork();
+        self.remove_source_events();
+        self.dynamic_lyrics.clear();
+        self.clear_dynamic_lyrics_schedule();
+        let generation = update_snapshot(&self.snapshot, |state| {
+            state.generation = state.generation.saturating_add(1);
+            state.generation
+        });
+        self.timeline_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .begin_generation(generation);
+        let _ = self.player.Pause();
+        self.player
+            .SetSource(None)
+            .map_err(|_| PlayerError::NativeFailure)?;
+        // Release the projected source and StorageFile only after the
+        // player has accepted SetSource(None); deleting a local file
+        // immediately after Stop must not race a live WinRT reference.
+        self._current_media_source = None;
+        self._current_local_file = None;
+        update_snapshot(&self.snapshot, |state| {
+            if state.generation != generation {
+                return;
+            }
+            let volume = state.volume;
+            let muted = state.muted;
+            *state = PlayerSnapshot::idle();
+            state.generation = generation;
+            state.volume = volume;
+            state.muted = muted;
+        });
+        let _ = self.smtc.DisplayUpdater().and_then(|updater| {
+            updater.ClearAll()?;
+            updater.Update()
+        });
+        let _ = publish_smtc_timeline(
+            &self.smtc,
+            &self.timeline_gate,
+            generation,
+            0,
+            None,
+            true,
+        );
+        self.smtc
+            .SetPlaybackStatus(MediaPlaybackStatus::Stopped)
+            .map_err(|_| PlayerError::NativeFailure)?;
+        Ok(())
+    }
+
+    fn seek_playback(&mut self, position: super::SeekPositionMs) -> Result<(), PlayerError> {
+        self.ensure_track_loaded()?;
+        self.player
+            .PlaybackSession()
+            .and_then(|session| {
+                session.SetPosition(TimeSpan {
+                    Duration: milliseconds_to_ticks(position.get()),
+                })
+            })
+            .map_err(|_| PlayerError::NativeFailure)?;
+        let source_matches = self
+            .tokens
+            .source
+            .as_ref()
+            .and_then(|source| source.identity)
+            .is_some_and(|source| source.is_current(&self.player));
+        let generation = self
+            .snapshot
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .generation;
+        if update_source_if_current(&self.snapshot, generation, source_matches, |state| {
+            state.position_ms = position.get()
+        }) {
+            let duration_ms = self
+                .snapshot
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .duration_ms
+                .or(self.initial_timeline_duration_ms);
+            let _ = publish_smtc_timeline(
+                &self.smtc,
+                &self.timeline_gate,
+                generation,
+                position.get(),
+                duration_ms,
+                true,
+            );
+            let _ = update_dynamic_smtc_text_with(
+                &mut self.dynamic_lyrics,
+                generation,
+                position.get(),
+                |title, artist, album| {
+                    update_smtc_music_properties(&self.smtc, title, artist, album)
+                },
+            );
+            let is_playing = self
+                .snapshot
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .state
+                == PlayerState::Playing;
+            if is_playing {
+                self.ensure_dynamic_lyrics_schedule(Instant::now(), true);
+            } else {
+                self.clear_dynamic_lyrics_schedule();
+            }
+        }
+        Ok(())
+    }
+
     fn handle(&mut self, command: PlayerCommand) -> Result<(), PlayerError> {
         match command {
             PlayerCommand::LoadRemote {
@@ -927,110 +1199,13 @@ impl NativeWorker {
                 lyrics_epoch,
                 timeline,
             } => {
-                if self.current_generation_matches(generation) {
-                    let accepted = if self.dynamic_lyrics.generation == generation
-                        && lyrics_epoch_is_current(lyrics_epoch, self.dynamic_lyrics.lyrics_epoch)
-                    {
-                        self.dynamic_lyrics.set_timeline(lyrics_epoch, timeline);
-                        self.clear_dynamic_lyrics_schedule();
-                        true
-                    } else {
-                        false
-                    };
-                    #[cfg(debug_assertions)]
-                    eprintln!(
-                        "[smtc-dynamic-lyrics] native timeline generation={generation} epoch={lyrics_epoch} accepted={accepted}"
-                    );
-                    if accepted {
-                        let snapshot = self
-                            .snapshot
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .clone();
-                        let _result = if matches!(
-                            snapshot.state,
-                            PlayerState::Idle | PlayerState::Ended | PlayerState::Failed
-                        ) {
-                            self.clear_dynamic_lyrics_schedule();
-                            restore_normal_smtc_text_with(
-                                &mut self.dynamic_lyrics,
-                                generation,
-                                |title, artist, album| {
-                                    update_smtc_music_properties(&self.smtc, title, artist, album)
-                                },
-                            )
-                        } else {
-                            let now = Instant::now();
-                            match self.read_native_playback_sample() {
-                                Ok((native_state, position_ms)) => {
-                                    update_if_current(&self.snapshot, generation, |state| {
-                                        state.position_ms = position_ms;
-                                    });
-                                    let result = update_dynamic_smtc_text_with(
-                                        &mut self.dynamic_lyrics,
-                                        generation,
-                                        position_ms,
-                                        |title, artist, album| {
-                                            update_smtc_music_properties(
-                                                &self.smtc, title, artist, album,
-                                            )
-                                        },
-                                    );
-                                    if snapshot.state == PlayerState::Playing
-                                        && native_state == MediaPlaybackState::Playing
-                                    {
-                                        self.ensure_dynamic_lyrics_schedule(now, true);
-                                    } else {
-                                        self.clear_dynamic_lyrics_schedule();
-                                    }
-                                    result
-                                }
-                                Err(error) => {
-                                    self.defer_dynamic_lyrics_to_watchdog(now, &snapshot);
-                                    Err(error)
-                                }
-                            }
-                        };
-                        #[cfg(debug_assertions)]
-                        eprintln!(
-                            "[smtc-dynamic-lyrics] native publish generation={generation} epoch={lyrics_epoch} result={_result:?}"
-                        );
-                    }
-                }
-                Ok(())
+                self.set_dynamic_lyrics(generation, lyrics_epoch, timeline)
             }
             PlayerCommand::ClearDynamicLyrics {
                 generation,
                 lyrics_epoch,
             } => {
-                if self.current_generation_matches(generation) {
-                    let accepted = if self.dynamic_lyrics.generation == generation
-                        && lyrics_epoch_is_current(lyrics_epoch, self.dynamic_lyrics.lyrics_epoch)
-                    {
-                        self.dynamic_lyrics.lyrics_epoch = lyrics_epoch;
-                        self.dynamic_lyrics.timeline = None;
-                        true
-                    } else {
-                        false
-                    };
-                    if accepted {
-                        self.clear_dynamic_lyrics_schedule();
-                        let position_ms = self
-                            .snapshot
-                            .read()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .position_ms;
-                        let _ = update_dynamic_smtc_text_with(
-                            &mut self.dynamic_lyrics,
-                            generation,
-                            position_ms,
-                            |title, artist, album| {
-                                update_smtc_music_properties(&self.smtc, title, artist, album)
-                            },
-                        );
-                    }
-                }
-                Ok(())
+                self.clear_dynamic_lyrics(generation, lyrics_epoch)
             }
             PlayerCommand::Play => {
                 self.ensure_track_loaded()?;
@@ -1059,115 +1234,10 @@ impl NativeWorker {
                 Ok(())
             }
             PlayerCommand::Stop => {
-                self.initial_timeline_duration_ms = None;
-                self.clear_smtc_artwork();
-                self.remove_source_events();
-                self.dynamic_lyrics.clear();
-                self.clear_dynamic_lyrics_schedule();
-                let generation = update_snapshot(&self.snapshot, |state| {
-                    state.generation = state.generation.saturating_add(1);
-                    state.generation
-                });
-                self.timeline_gate
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .begin_generation(generation);
-                let _ = self.player.Pause();
-                self.player
-                    .SetSource(None)
-                    .map_err(|_| PlayerError::NativeFailure)?;
-                // Release the projected source and StorageFile only after the
-                // player has accepted SetSource(None); deleting a local file
-                // immediately after Stop must not race a live WinRT reference.
-                self._current_media_source = None;
-                self._current_local_file = None;
-                update_snapshot(&self.snapshot, |state| {
-                    if state.generation != generation {
-                        return;
-                    }
-                    let volume = state.volume;
-                    let muted = state.muted;
-                    *state = PlayerSnapshot::idle();
-                    state.generation = generation;
-                    state.volume = volume;
-                    state.muted = muted;
-                });
-                let _ = self.smtc.DisplayUpdater().and_then(|updater| {
-                    updater.ClearAll()?;
-                    updater.Update()
-                });
-                let _ = publish_smtc_timeline(
-                    &self.smtc,
-                    &self.timeline_gate,
-                    generation,
-                    0,
-                    None,
-                    true,
-                );
-                self.smtc
-                    .SetPlaybackStatus(MediaPlaybackStatus::Stopped)
-                    .map_err(|_| PlayerError::NativeFailure)?;
-                Ok(())
+                self.stop_playback()
             }
             PlayerCommand::Seek { position } => {
-                self.ensure_track_loaded()?;
-                self.player
-                    .PlaybackSession()
-                    .and_then(|session| {
-                        session.SetPosition(TimeSpan {
-                            Duration: milliseconds_to_ticks(position.get()),
-                        })
-                    })
-                    .map_err(|_| PlayerError::NativeFailure)?;
-                let source_matches = self
-                    .tokens
-                    .source
-                    .as_ref()
-                    .and_then(|source| source.identity)
-                    .is_some_and(|source| source.is_current(&self.player));
-                let generation = self
-                    .snapshot
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .generation;
-                if update_source_if_current(&self.snapshot, generation, source_matches, |state| {
-                    state.position_ms = position.get()
-                }) {
-                    let duration_ms = self
-                        .snapshot
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .duration_ms
-                        .or(self.initial_timeline_duration_ms);
-                    let _ = publish_smtc_timeline(
-                        &self.smtc,
-                        &self.timeline_gate,
-                        generation,
-                        position.get(),
-                        duration_ms,
-                        true,
-                    );
-                    let _ = update_dynamic_smtc_text_with(
-                        &mut self.dynamic_lyrics,
-                        generation,
-                        position.get(),
-                        |title, artist, album| {
-                            update_smtc_music_properties(&self.smtc, title, artist, album)
-                        },
-                    );
-                    let is_playing = self
-                        .snapshot
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .state
-                        == PlayerState::Playing;
-                    if is_playing {
-                        self.ensure_dynamic_lyrics_schedule(Instant::now(), true);
-                    } else {
-                        self.clear_dynamic_lyrics_schedule();
-                    }
-                }
-                Ok(())
+                self.seek_playback(position)
             }
             PlayerCommand::SetVolume { volume } => {
                 self.player
@@ -1249,327 +1319,22 @@ impl NativeWorker {
             .map_err(|_| PlayerError::NativeFailure)?
             .Position()
             .map_err(|_| PlayerError::NativeFailure)?;
-        sample_position_if_current(
+        let (position_ms, duration_ms) = sample_position_if_current(
             &self.snapshot,
             generation,
             source_matches,
             ticks_to_milliseconds(position.Duration),
         )
-        .then_some(())
         .ok_or(PlayerError::NotReady)?;
-        let state = self
-            .snapshot
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = publish_smtc_timeline(
             &self.smtc,
             &self.timeline_gate,
             generation,
-            state.position_ms,
-            state.duration_ms.or(self.initial_timeline_duration_ms),
+            position_ms,
+            duration_ms.or(self.initial_timeline_duration_ms),
             false,
         );
-        drop(state);
         Ok(())
-    }
-
-    fn bind_source_events(
-        &mut self,
-        generation: u64,
-        source: &MediaSource,
-        initial_duration_ms: Option<u64>,
-    ) -> Result<(), PlayerError> {
-        self.remove_source_events();
-        self.tokens.source = Some(SourceEventTokens::default());
-        let result = self.register_source_events(generation, source, initial_duration_ms);
-        if result.is_err() {
-            self.remove_source_events();
-        }
-        result
-    }
-
-    fn register_source_events(
-        &mut self,
-        generation: u64,
-        source: &MediaSource,
-        initial_duration_ms: Option<u64>,
-    ) -> Result<(), PlayerError> {
-        let source_identity = SourceIdentity::new(source)?;
-        self.source_tokens_mut()?.identity = Some(source_identity);
-
-        let opened_snapshot = Arc::clone(&self.snapshot);
-        let opened_events = self.events.clone();
-        let opened_smtc = self.smtc.clone();
-        let opened_player = self.player.clone();
-        let opened_source = source_identity;
-        let opened = self
-            .player
-            .MediaOpened(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
-                move |_, _| {
-                    if update_source_if_current(
-                        &opened_snapshot,
-                        generation,
-                        opened_source.is_current(&opened_player),
-                        |state| {
-                            state.state = PlayerState::Paused;
-                            state.failure = None;
-                        },
-                    ) {
-                        let _ = opened_smtc.SetPlaybackStatus(MediaPlaybackStatus::Paused);
-                        let _ = opened_events.send(NativePlayerEvent::Opened { generation });
-                        crate::file_logging::native_event("native_media_opened", generation);
-                    }
-                    Ok(())
-                },
-            ))
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.opened = Some(opened);
-
-        let ended_snapshot = Arc::clone(&self.snapshot);
-        let ended_events = self.events.clone();
-        let ended_smtc = self.smtc.clone();
-        let ended_commands = self.commands.clone();
-        let ended_player = self.player.clone();
-        let ended_source = source_identity;
-        let ended = self
-            .player
-            .MediaEnded(&TypedEventHandler::<MediaPlayer, IInspectable>::new(
-                move |_, _| {
-                    let source_matches = ended_source.is_current(&ended_player);
-                    let ended = update_snapshot(&ended_snapshot, |state| {
-                        mark_ended_if_current(state, generation, source_matches)
-                    });
-                    if ended {
-                        let _ = ended_smtc.SetPlaybackStatus(MediaPlaybackStatus::Stopped);
-                        let _ = ended_commands
-                            .send(EngineMessage::RecalibrateDynamicLyrics { generation });
-                        let _ = ended_events.send(NativePlayerEvent::Ended { generation });
-                    }
-                    Ok(())
-                },
-            ))
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.ended = Some(ended);
-
-        let failed_snapshot = Arc::clone(&self.snapshot);
-        let failed_events = self.events.clone();
-        let failed_smtc = self.smtc.clone();
-        let failed_commands = self.commands.clone();
-        let failed_player = self.player.clone();
-        let failed_source = source_identity;
-        let failed = self
-            .player
-            .MediaFailed(
-                &TypedEventHandler::<MediaPlayer, MediaPlayerFailedEventArgs>::new(
-                    move |_, args| {
-                        let native_error = args.as_ref().and_then(|args| args.Error().ok());
-                        crate::file_logging::native_failure(generation, args.as_ref().and_then(|args| args.ExtendedErrorCode().ok()).map(|code| code.0));
-                        #[cfg(debug_assertions)]
-                        {
-                            // Log only the numeric HRESULT; native error messages may contain media URLs.
-                            let extended_error = args
-                                .as_ref()
-                                .and_then(|args| args.ExtendedErrorCode().ok())
-                                .map(|code| format!("0x{:08X}", code.0 as u32))
-                                .unwrap_or_else(|| "unavailable".to_owned());
-                            eprintln!(
-                                "[native-player] media-failed generation={generation} category={native_error:?} hresult={extended_error}"
-                            );
-                        }
-                        let failure = match native_error {
-                            Some(error) => media_player_failure(error, generation),
-                            None => Some(PlayerFailure::new(
-                                PlayerFailureCode::Unavailable,
-                                generation,
-                            )),
-                        };
-                        let Some(failure) = failure else {
-                            return Ok(());
-                        };
-                        if update_source_if_current(
-                            &failed_snapshot,
-                            generation,
-                            failed_source.is_current(&failed_player),
-                            |state| {
-                                state.state = PlayerState::Failed;
-                                state.failure = Some(failure);
-                            },
-                        ) {
-                            let _ = failed_smtc.SetPlaybackStatus(MediaPlaybackStatus::Closed);
-                            let _ = failed_commands
-                                .send(EngineMessage::RecalibrateDynamicLyrics { generation });
-                            let _ = failed_events.send(NativePlayerEvent::Failed {
-                                generation,
-                                failure,
-                            });
-                        }
-                        Ok(())
-                    },
-                ),
-            )
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.failed = Some(failed);
-
-        let session = self
-            .player
-            .PlaybackSession()
-            .map_err(|_| PlayerError::NativeFailure)?;
-        let state_snapshot = Arc::clone(&self.snapshot);
-        let state_smtc = self.smtc.clone();
-        let state_player = self.player.clone();
-        let state_commands = self.commands.clone();
-        let state_source = source_identity;
-        let state_changed = session
-            .PlaybackStateChanged(
-                &TypedEventHandler::<MediaPlaybackSession, IInspectable>::new(move |sender, _| {
-                    if let Some(sender) = sender.as_ref() {
-                        if let Ok(playback_state) = sender.PlaybackState() {
-                            let source_matches = state_source.is_current(&state_player);
-                            let public_state = update_snapshot(&state_snapshot, |state| {
-                                if !event_belongs_to_current_source(
-                                    generation,
-                                    state.generation,
-                                    source_matches,
-                                ) {
-                                    return None;
-                                }
-                                state.state = match playback_state {
-                                    MediaPlaybackState::Opening | MediaPlaybackState::Buffering => {
-                                        PlayerState::Loading
-                                    }
-                                    MediaPlaybackState::Playing => PlayerState::Playing,
-                                    MediaPlaybackState::Paused => PlayerState::Paused,
-                                    _ if state.current_track.is_none() => PlayerState::Idle,
-                                    _ => state.state,
-                                };
-                                Some(state.state)
-                            });
-                            if let Some(public_state) = public_state {
-                                let _ = state_smtc.SetPlaybackStatus(smtc_status(public_state));
-                                let _ = state_commands
-                                    .send(EngineMessage::RecalibrateDynamicLyrics { generation });
-                            }
-                        }
-                    }
-                    Ok(())
-                }),
-            )
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.state_changed = Some(state_changed);
-
-        let position_snapshot = Arc::clone(&self.snapshot);
-        let position_player = self.player.clone();
-        let position_smtc = self.smtc.clone();
-        let position_timeline_gate = Arc::clone(&self.timeline_gate);
-        let position_source = source_identity;
-        let position_changed = session
-            .PositionChanged(
-                &TypedEventHandler::<MediaPlaybackSession, IInspectable>::new(move |sender, _| {
-                    if let Some(sender) = sender.as_ref() {
-                        if let Ok(position) = sender.Position() {
-                            let accepted = update_source_if_current(
-                                &position_snapshot,
-                                generation,
-                                position_source.is_current(&position_player),
-                                |state| {
-                                    state.position_ms = ticks_to_milliseconds(position.Duration);
-                                },
-                            );
-                            if accepted {
-                                let state = position_snapshot
-                                    .read()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let _ = publish_smtc_timeline(
-                                    &position_smtc,
-                                    &position_timeline_gate,
-                                    generation,
-                                    state.position_ms,
-                                    state.duration_ms.or(initial_duration_ms),
-                                    false,
-                                );
-                            }
-                        }
-                    }
-                    Ok(())
-                }),
-            )
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.position_changed = Some(position_changed);
-
-        let duration_snapshot = Arc::clone(&self.snapshot);
-        let duration_player = self.player.clone();
-        let duration_smtc = self.smtc.clone();
-        let duration_timeline_gate = Arc::clone(&self.timeline_gate);
-        let duration_source = source_identity;
-        let duration_changed = session
-            .NaturalDurationChanged(
-                &TypedEventHandler::<MediaPlaybackSession, IInspectable>::new(move |sender, _| {
-                    if let Some(sender) = sender.as_ref() {
-                        if let Ok(duration) = sender.NaturalDuration() {
-                            let duration_ms = ticks_to_milliseconds(duration.Duration);
-                            let accepted = update_source_if_current(
-                                &duration_snapshot,
-                                generation,
-                                duration_source.is_current(&duration_player),
-                                |state| {
-                                    state.duration_ms = Some(duration_ms);
-                                },
-                            );
-                            if accepted {
-                                let position_ms = sender
-                                    .Position()
-                                    .map(|position| ticks_to_milliseconds(position.Duration))
-                                    .unwrap_or(0);
-                                let _ = publish_smtc_timeline(
-                                    &duration_smtc,
-                                    &duration_timeline_gate,
-                                    generation,
-                                    position_ms,
-                                    Some(duration_ms),
-                                    false,
-                                );
-                            }
-                        }
-                    }
-                    Ok(())
-                }),
-            )
-            .map_err(|_| PlayerError::NativeFailure)?;
-        self.source_tokens_mut()?.duration_changed = Some(duration_changed);
-        Ok(())
-    }
-
-    fn source_tokens_mut(&mut self) -> Result<&mut SourceEventTokens, PlayerError> {
-        self.tokens
-            .source
-            .as_mut()
-            .ok_or(PlayerError::NativeFailure)
-    }
-
-    fn remove_source_events(&mut self) {
-        let Some(tokens) = self.tokens.source.take() else {
-            return;
-        };
-        if let Ok(session) = self.player.PlaybackSession() {
-            if let Some(token) = tokens.state_changed {
-                let _ = session.RemovePlaybackStateChanged(token);
-            }
-            if let Some(token) = tokens.position_changed {
-                let _ = session.RemovePositionChanged(token);
-            }
-            if let Some(token) = tokens.duration_changed {
-                let _ = session.RemoveNaturalDurationChanged(token);
-            }
-        }
-        if let Some(token) = tokens.opened {
-            let _ = self.player.RemoveMediaOpened(token);
-        }
-        if let Some(token) = tokens.ended {
-            let _ = self.player.RemoveMediaEnded(token);
-        }
-        if let Some(token) = tokens.failed {
-            let _ = self.player.RemoveMediaFailed(token);
-        }
     }
 
     fn close(&mut self) {
@@ -1596,89 +1361,6 @@ fn update_snapshot<R>(
     let result = update(&mut state);
     crate::windows_taskbar::publish_player(&state);
     result
-}
-
-fn update_if_current(
-    snapshot: &Arc<RwLock<PlayerSnapshot>>,
-    generation: u64,
-    update: impl FnOnce(&mut PlayerSnapshot),
-) -> bool {
-    update_snapshot(snapshot, |state| {
-        if state.generation != generation {
-            return false;
-        }
-        update(state);
-        true
-    })
-}
-
-fn event_belongs_to_current_source(
-    event_generation: u64,
-    current_generation: u64,
-    source_matches: bool,
-) -> bool {
-    event_generation == current_generation && source_matches
-}
-
-fn artwork_epoch_is_current(event_epoch: u64, current_epoch: u64) -> bool {
-    event_epoch >= current_epoch
-}
-
-fn lyrics_epoch_is_current(event_epoch: u64, current_epoch: u64) -> bool {
-    event_epoch >= current_epoch
-}
-
-fn update_source_if_current(
-    snapshot: &Arc<RwLock<PlayerSnapshot>>,
-    generation: u64,
-    source_matches: bool,
-    update: impl FnOnce(&mut PlayerSnapshot),
-) -> bool {
-    update_snapshot(snapshot, |state| {
-        if !event_belongs_to_current_source(generation, state.generation, source_matches) {
-            return false;
-        }
-        update(state);
-        true
-    })
-}
-
-fn mark_ended_if_current(
-    state: &mut PlayerSnapshot,
-    generation: u64,
-    source_matches: bool,
-) -> bool {
-    if !event_belongs_to_current_source(generation, state.generation, source_matches)
-        || state.current_track.is_none()
-        || state.state == PlayerState::Loading
-    {
-        return false;
-    }
-    let belongs_to_current_source = state.duration_ms.map_or(state.position_ms > 0, |duration| {
-        state.position_ms >= duration.saturating_sub(2_000)
-    });
-    if !belongs_to_current_source {
-        return false;
-    }
-    state.state = PlayerState::Ended;
-    true
-}
-
-fn sample_position_if_current(
-    snapshot: &Arc<RwLock<PlayerSnapshot>>,
-    generation: u64,
-    source_matches: bool,
-    position_ms: u64,
-) -> bool {
-    update_source_if_current(snapshot, generation, source_matches, |state| {
-        state.position_ms = position_ms;
-    })
-}
-
-fn try_start_position_sample(in_flight: &AtomicBool) -> bool {
-    in_flight
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
 }
 
 fn configure_smtc(smtc: &SystemMediaTransportControls) -> Result<(), PlayerError> {
@@ -2037,6 +1719,37 @@ mod tests {
     }
 
     #[test]
+    fn pending_lyric_wakes_are_coalesced_per_source_until_consumed() {
+        let (commands, rx) = mpsc::channel();
+        let wake = |generation| LyricWake {
+            commands: commands.clone(),
+            generation,
+            pending: Arc::default(),
+        };
+        let old = wake(7);
+        let current = wake(8);
+        for _ in 0..1000 {
+            old.request();
+            current.request();
+        }
+        for expected in [7, 8] {
+            let EngineMessage::RecalibrateDynamicLyrics { generation, pending } =
+                rx.try_recv().unwrap()
+            else {
+                panic!("expected lyric wake")
+            };
+            assert_eq!(generation, expected);
+            pending.store(false, Ordering::Release);
+        }
+        assert!(rx.try_recv().is_err());
+        current.request();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(EngineMessage::RecalibrateDynamicLyrics { generation: 8, .. })
+        ));
+    }
+
+    #[test]
     fn smtc_timeline_bounds_clamp_position_and_reject_unknown_duration() {
         assert_eq!(timeline_bounds_ms(1_234, None), None);
         assert_eq!(timeline_bounds_ms(9_999, Some(5_000)), Some((5_000, 5_000)));
@@ -2127,6 +1840,21 @@ mod tests {
     }
 
     #[test]
+    fn native_event_wakes_parked_listener() {
+        let (tx, rx) = mpsc::channel();
+        let sender = EventSender { tx, listener: Arc::default() };
+        let listener = thread::spawn(move || {
+            thread::park_timeout(Duration::from_secs(3));
+            rx.try_recv()
+        });
+        sender.listener.set(listener.thread().clone()).unwrap();
+        let start = Instant::now();
+        sender.send(NativePlayerEvent::TransportPlay).unwrap();
+        assert_eq!(listener.join().unwrap().unwrap(), NativePlayerEvent::TransportPlay);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
     fn media_player_can_be_created_and_closed_on_its_worker_thread() {
         let engine = WindowsMediaPlayerEngine::new().expect("Windows MediaPlayer is available");
         assert_eq!(engine.snapshot(), PlayerSnapshot::idle());
@@ -2142,7 +1870,7 @@ mod tests {
             let (events, _event_receiver) = mpsc::channel();
             let (commands, _command_receiver) = mpsc::channel();
             let mut worker =
-                NativeWorker::create(snapshot, events, commands).expect("create native worker");
+                NativeWorker::create(snapshot, EventSender { tx: events, listener: Arc::default() }, commands).expect("create native worker");
 
             assert!(!worker
                 .player
@@ -2339,10 +2067,13 @@ mod tests {
             failure: None,
         }));
 
-        assert!(sample_position_if_current(&snapshot, 8, true, 456));
+        let duration_ms = snapshot.read().unwrap().duration_ms;
+        let sample = sample_position_if_current(&snapshot, 8, true, 456);
+        assert_eq!(sample, Some((456, duration_ms)));
+        assert!(snapshot.try_write().is_ok());
         assert_eq!(snapshot.read().expect("snapshot lock").position_ms, 456);
-        assert!(!sample_position_if_current(&snapshot, 7, true, 789));
-        assert!(!sample_position_if_current(&snapshot, 8, false, 789));
+        assert_eq!(sample_position_if_current(&snapshot, 7, true, 789), None);
+        assert_eq!(sample_position_if_current(&snapshot, 8, false, 789), None);
         assert_eq!(snapshot.read().expect("snapshot lock").position_ms, 456);
     }
 

@@ -294,8 +294,8 @@ body:has(.rhine-mode) > .app-tooltip { border-color: #1f1f1d; border-radius: 3px
 .rhine-deck-rail > i { flex: 1; width: 1px; min-height: 30px; background: #93939366; }
 .rhine-deck-console { position: absolute; bottom: 25px; left: 50%; width: min(670px,70%); transform: translateX(-50%); animation: rhine-console-enter .9s .3s both; }
 .rhine-deck-lyric { display: grid; gap: 7px; margin: 0 auto 19px; text-align: center; width: 90%; padding: 0; border: 0; background: transparent; }
-.rhine-deck-lyric > span { font-size: 18px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: rhine-lyric-in .26s cubic-bezier(.22,1,.36,1) both; }
-.rhine-deck-lyric > small { font-size: var(--rh-size-body); line-height: 1.4; color: #7b7b7b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: rhine-lyric-in .26s 25ms cubic-bezier(.22,1,.36,1) both; }
+.rhine-deck-lyric > span { font-family: var(--lyric-font-original, inherit); padding-block: 1px; font-size: 18px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: rhine-lyric-in .26s cubic-bezier(.22,1,.36,1) both; }
+.rhine-deck-lyric > small { font-family: var(--lyric-font-translation, inherit); padding-block: 1px; font-size: var(--rh-size-body); line-height: 1.4; color: #7b7b7b; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: rhine-lyric-in .26s 25ms cubic-bezier(.22,1,.36,1) both; }
 @keyframes rhine-lyric-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 .rhine-deck-hardware { position: relative; padding: 17px 25px 11px; background: linear-gradient(110deg,#f1f1f1,#e9e9e9 65%,#e4e4e4); border: 1px solid #afafaf; border-top-color: #fdfdfd; border-radius: 2px; box-shadow: 0 2px 0 #bdbdbd,0 13px 25px #34343412; pointer-events: auto; color: #3a3a3a; }
 .rhine-deck-hardware::before, .rhine-deck-hardware::after { content: ""; position: absolute; top: 11px; width: 4px; height: 4px; border: 1px solid #a4a4a4; background: linear-gradient(135deg,transparent 42%,#969696 43% 57%,transparent 58%); border-radius: 50%; }

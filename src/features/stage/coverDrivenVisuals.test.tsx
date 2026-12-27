@@ -359,6 +359,7 @@ interface NativeCoverSpec {
   readonly key: string;
   readonly byteLength: number;
   readonly rgba: readonly [number, number, number, number];
+  // 原生模式的舞台主光取自封面生成的五阶色带，和输入像素分开校验。
   readonly primaryRgb: string;
 }
 
@@ -367,19 +368,19 @@ const NATIVE_COVER_SPECS: Record<string, NativeCoverSpec> = {
     key: "vis-cover-a",
     byteLength: 201,
     rgba: [185, 75, 65, 255],
-    primaryRgb: "rgb(185 75 65)",
+    primaryRgb: "rgb(207 127 117)",
   },
   "vis-cover-b": {
     key: "vis-cover-b",
     byteLength: 202,
     rgba: [50, 110, 195, 255],
-    primaryRgb: "rgb(50 110 195)",
+    primaryRgb: "rgb(9 57 119)",
   },
   "vis-cover-c": {
     key: "vis-cover-c",
     byteLength: 203,
     rgba: [75, 175, 115, 255],
-    primaryRgb: "rgb(75 175 115)",
+    primaryRgb: "rgb(76 142 99)",
   },
 };
 

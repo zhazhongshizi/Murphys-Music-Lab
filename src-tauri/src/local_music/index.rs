@@ -324,6 +324,7 @@ impl LocalMusicService {
             .map(|v| (v.path.clone(), v))
             .collect();
         let mut next = Vec::new();
+        let mut present = HashSet::new();
         let mut stack = vec![source_root.clone()];
         let mut seen: HashSet<String> = {
             let mut q = storage(
@@ -405,33 +406,7 @@ impl LocalMusicService {
                             return Ok(old.track.clone());
                         }
                     }
-                    let digest = self.hash_cancellable(&path)?;
-                    let track_id = LocalTrackId { digest, format };
-                    let track = if mode == "copy" {
-                        if self.cancel_scan.load(Ordering::Acquire) {
-                            return Err(LocalMusicError::InvalidFile);
-                        }
-                        match self.import_one_with_cancel(&root, &path, Some(&self.cancel_scan))? {
-                            ImportOutcome::Imported(v) => v,
-                            ImportOutcome::Existing => self.read_track(
-                                &root,
-                                &root.join(track_id.filename()),
-                                &track_id,
-                                None,
-                            )?,
-                        }
-                    } else {
-                        let inspected = inspect_audio(&path, format)?;
-                        if inspected.ogg_codec.is_some_and(|c| !ogg_codec_available(c)) {
-                            return Err(LocalMusicError::CodecUnavailable);
-                        }
-                        self.read_track(
-                            &root,
-                            &path,
-                            &track_id,
-                            path.file_stem().and_then(OsStr::to_str),
-                        )?
-                    };
+                    let track = self.scan_changed_file(&root, &path, format, &mode)?;
                     if fingerprint(&fs::metadata(&path).map_err(|_| LocalMusicError::InvalidFile)?)
                         != (size, modified.clone())
                     {
@@ -445,14 +420,18 @@ impl LocalMusicService {
                 match result {
                     Ok(track) => {
                         let existed = !seen.insert(track.id.clone());
-                        previous.remove(&path);
-                        next.push(IndexedFile {
-                            path,
-                            track,
-                            size,
-                            modified,
-                            available: true,
-                        });
+                        present.insert(track.id.clone());
+                        let old = previous.remove(&path);
+                        if !old.is_some_and(|v| v.available && v.size == size
+                            && v.modified == modified && v.track.id == track.id) {
+                            next.push(IndexedFile {
+                                path,
+                                track,
+                                size,
+                                modified,
+                                available: true,
+                            });
+                        }
                         if let Ok(mut p) = self.scan.lock() {
                             p.processed += 1;
                             if existed {
@@ -466,21 +445,66 @@ impl LocalMusicService {
                 }
             }
         }
-        // Keep missing entries for repair, but not obsolete locations of moved content.
-        let present: HashSet<_> = next.iter().map(|v| v.track.id.clone()).collect();
-        for mut old in previous.into_values() {
-            if !present.contains(&old.track.id) {
-                old.available = false;
-                next.push(old);
+        self.commit_scan(&mut db, id, previous, &present, next)
+    }
+
+    fn scan_changed_file(
+        &self, root: &Path, path: &Path, format: LocalMusicFormat, mode: &str,
+    ) -> Result<LocalMusicTrack, LocalMusicError> {
+        let track = if mode == "copy" {
+            if self.cancel_scan.load(Ordering::Acquire) {
+                return Err(LocalMusicError::InvalidFile);
             }
-        }
+            match self.import_one_with_cancel(root, path, Some(&self.cancel_scan))? {
+                ImportOutcome::Imported(v) => v,
+                ImportOutcome::Existing(track_id) => self.read_track(
+                    root,
+                    &root.join(track_id.filename()),
+                    &track_id,
+                    None,
+                )?,
+            }
+        } else {
+            let track_id = LocalTrackId { digest: self.hash_cancellable(path)?, format };
+            let inspected = inspect_audio(path, format)?;
+            if inspected.ogg_codec.is_some_and(|c| !ogg_codec_available(c)) {
+                return Err(LocalMusicError::CodecUnavailable);
+            }
+            Self::track_from_inspection(
+                root,
+                &track_id,
+                path.file_stem().and_then(OsStr::to_str),
+                inspected,
+            )?
+        };
+        Ok(track)
+    }
+
+    fn commit_scan(
+        &self,
+        db: &mut Connection,
+        id: &str,
+        previous: HashMap<PathBuf, IndexedFile>,
+        present: &HashSet<String>,
+        next: Vec<IndexedFile>,
+    ) -> Result<bool, LocalMusicError> {
+        // Keep missing entries for repair, but not obsolete locations of moved content.
         if self.cancel_scan.load(Ordering::Acquire) {
             return Ok(false);
         }
         let tx = storage(db.transaction())?;
-        storage(tx.execute("DELETE FROM files WHERE directory_id=?1", [id]))?;
+        for old in previous.into_values() {
+            let sql = if present.contains(&old.track.id) {
+                "DELETE FROM files WHERE directory_id=?1 AND path=?2"
+            } else if old.available {
+                "UPDATE files SET available=0 WHERE directory_id=?1 AND path=?2"
+            } else {
+                continue;
+            };
+            storage(tx.execute(sql, params![id, old.path.to_string_lossy()]))?;
+        }
         {
-            let mut insert=storage(tx.prepare("INSERT INTO files(directory_id,path,track_id,payload,size,modified,available) VALUES(?1,?2,?3,?4,?5,?6,?7)"))?;
+            let mut insert=storage(tx.prepare("INSERT INTO files(directory_id,path,track_id,payload,size,modified,available) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(directory_id,path) DO UPDATE SET track_id=excluded.track_id,payload=excluded.payload,size=excluded.size,modified=excluded.modified,available=excluded.available"))?;
             for item in next {
                 let payload = serde_json::to_string(&item.track)
                     .map_err(|_| LocalMusicError::StorageUnavailable)?;
@@ -722,6 +746,8 @@ mod tests {
     fn copy_mode_retains_original_and_managed_copy_after_removing_directory() {
         let f = Fixture::new();
         let original = f.audio("复制.flac", 88200);
+        let duplicate = original.with_file_name("duplicate.flac");
+        fs::copy(&original, &duplicate).unwrap();
         let id = f.add(ImportMode::Copy);
         f.service.scan_directory(&id).unwrap();
         let tracks = f.service.list().unwrap().tracks;
@@ -847,7 +873,13 @@ mod tests {
         f.service.scan_directory(&id).unwrap();
         eprintln!("F03 1200 metadata fixtures scan: {:?}", started.elapsed());
         assert_eq!(f.service.list().unwrap().tracks.len(), 1200);
+        let db = open(&f.home.join("local-music")).unwrap();
+        db.execute_batch("CREATE TRIGGER unchanged_update BEFORE UPDATE ON files BEGIN SELECT RAISE(ABORT,'unexpected update'); END;
+            CREATE TRIGGER unchanged_delete BEFORE DELETE ON files BEGIN SELECT RAISE(ABORT,'unexpected delete'); END;
+            CREATE TRIGGER unchanged_insert BEFORE INSERT ON files BEGIN SELECT RAISE(ABORT,'unexpected insert'); END;").unwrap();
         f.service.scan_directory(&id).unwrap();
+        db.execute_batch("DROP TRIGGER unchanged_update; DROP TRIGGER unchanged_delete; DROP TRIGGER unchanged_insert;").unwrap();
+        drop(db);
         assert_eq!(f.service.scan.lock().unwrap().existing, 1200);
         f.audio("未扫描新歌.flac", 100000);
         let restarted = LocalMusicService::new(f.home.join("local-music"));

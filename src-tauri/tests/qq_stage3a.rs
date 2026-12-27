@@ -128,9 +128,20 @@ fn confirmed_invalid_auth_and_real_transport_faults_retire_ready_without_replayi
             std::fs::read_to_string(m.with_extension("refresh")).unwrap(),
             "1"
         );
-        assert!(
-            matches!(host.request(ProviderRequest::read_only("search.songs",Default::default())),Ok(qqmusic_gui_lib::provider::ProviderReply::Failure{code,..}) if code=="authentication_required")
-        );
+        let result = host.request(ProviderRequest::read_only(
+            "search.songs",
+            Default::default(),
+        ));
+        if matches!(scenario, "qq-refresh-invalid" | "qq-refresh-required") {
+            assert!(
+                matches!(result, Ok(ProviderReply::Failure{code,..}) if code=="authentication_required")
+            );
+        } else {
+            assert_eq!(
+                result,
+                Err(qqmusic_gui_lib::provider::ProviderError::Unavailable)
+            );
+        }
         assert_eq!(std::fs::read_to_string(&m).unwrap(), "1");
         let _ = std::fs::remove_file(&m);
         let _ = std::fs::remove_file(m.with_extension("refresh"));
@@ -235,7 +246,7 @@ fn shared_remote_catalog_and_shortcut_resolution_remain_gated_while_restoring() 
     let catalog = CatalogService::new(host.clone());
     assert_eq!(
         catalog.search_songs("Synthetic", 1, 20, 1),
-        Err(CatalogError::AuthenticationRequired)
+        Err(CatalogError::ProviderUnavailable)
     );
     let queue = Arc::new(QueueService::open(&root.join("state.sqlite3")).unwrap());
     queue
@@ -257,7 +268,7 @@ fn shared_remote_catalog_and_shortcut_resolution_remain_gated_while_restoring() 
     assert_eq!(
         session.play_index(0, PlaybackQuality::Kbps128),
         Err(PlaybackSessionError::Playback(
-            PlaybackError::AuthenticationRequired
+            PlaybackError::ProviderUnavailable
         ))
     );
     assert!(!m.with_extension("search").exists());
@@ -387,12 +398,6 @@ fn qq_business_auth_rejection_rechecks_session_without_replaying_the_operation()
             true,
         ),
         (
-            "qq-business-auth-expired",
-            "playlist.addSongs",
-            "authentication_required",
-            false,
-        ),
-        (
             "qq-business-auth-invalid",
             "playlist.addSongs",
             "authentication_required",
@@ -451,6 +456,150 @@ fn qq_business_auth_rejection_rechecks_session_without_replaying_the_operation()
             m.with_extension("business"),
             m.with_extension("search"),
         ] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn wait_for_account(host: &QqHost) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while host.account().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "account did not recover"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn timeout_then_offline_child_recovers_without_replaying_or_restarting_app() {
+    let m = marker();
+    let host = qq("qq-timeout-offline", seeded(), &m);
+    host.restore().unwrap();
+    let account = host.account();
+    let request = || ProviderRequest::read_only("search.songs", Default::default());
+    assert!(host
+        .request(request().with_timeout(Duration::from_millis(120)))
+        .is_err());
+    wait_for_account(&host);
+    assert_eq!(host.account(), account);
+    assert_eq!(std::fs::read_to_string(&m).unwrap(), "3");
+    assert_eq!(
+        std::fs::read_to_string(m.with_extension("search")).unwrap(),
+        "1"
+    );
+    assert!(matches!(
+        host.request(request()),
+        Ok(ProviderReply::Success { .. })
+    ));
+    host.shutdown();
+    let _ = std::fs::remove_file(m.with_extension("search"));
+    let _ = std::fs::remove_file(m);
+}
+
+#[test]
+fn offline_start_recovers_but_logout_and_shutdown_cancel_pending_retry() {
+    let mut cases = Vec::new();
+    for cancel in ["logout", "shutdown", "none"] {
+        let m = marker();
+        let store = seeded();
+        let host = qq("qq-start-offline", store.clone(), &m);
+        assert!(host.restore().is_err());
+        match cancel {
+            "logout" => host.logout().unwrap(),
+            "shutdown" => host.shutdown(),
+            _ => wait_for_account(&host),
+        }
+        cases.push((cancel, host, store, m));
+    }
+    for (cancel, host, store, m) in cases {
+        assert_eq!(host.account().is_some(), cancel == "none");
+        assert_eq!(store.read().unwrap().is_some(), cancel != "logout");
+        assert_eq!(
+            std::fs::read_to_string(&m).unwrap(),
+            if cancel == "none" { "2" } else { "1" }
+        );
+        host.shutdown();
+        let _ = std::fs::remove_file(m);
+    }
+}
+
+#[test]
+fn concurrent_rejections_share_one_check_and_one_refresh() {
+    let m = marker();
+    let host = qq("qq-business-auth-concurrent", seeded(), &m);
+    host.restore().unwrap();
+    let send = || {
+        let host = host.clone();
+        thread::spawn(move || {
+            host.request(ProviderRequest::write(
+                "playlist.addSongs",
+                Default::default(),
+            ))
+        })
+    };
+    for worker in [send(), send()] {
+        assert!(
+            matches!(worker.join().unwrap(), Ok(ProviderReply::Failure { code, .. }) if code == "write_rejected")
+        );
+    }
+    assert!(host.account().is_some());
+    host.shutdown();
+    for (ext, expected) in [
+        ("", "1"),
+        ("business", "2"),
+        ("check", "2"),
+        ("refresh", "1"),
+    ] {
+        let path = m.with_extension(ext);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn expired_session_refreshes_only_same_account_and_never_replays_writes() {
+    for suffix in ["", "-invalid", "-other", "-network"] {
+        let m = marker();
+        let store = seeded();
+        let before = store.read().unwrap().unwrap();
+        let host = qq(
+            &format!("qq-business-auth-expired{suffix}"),
+            store.clone(),
+            &m,
+        );
+        host.restore().unwrap();
+        let reply = host
+            .request(ProviderRequest::write(
+                "playlist.addSongs",
+                Default::default(),
+            ))
+            .unwrap();
+        let code = match suffix {
+            "" => "write_rejected",
+            "-network" => "upstream_unavailable",
+            _ => "authentication_required",
+        };
+        assert_eq!(
+            reply,
+            ProviderReply::Failure {
+                code: code.into(),
+                retryable: false
+            }
+        );
+        assert_eq!(host.account().is_some(), suffix.is_empty());
+        assert_eq!(
+            store.read().unwrap().unwrap().payload() != before.payload(),
+            suffix.is_empty()
+        );
+        host.shutdown();
+        for extension in ["", "refresh", "business", "check"] {
+            let path = m.with_extension(extension);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                if extension == "check" { "2" } else { "1" }
+            );
             let _ = std::fs::remove_file(path);
         }
     }

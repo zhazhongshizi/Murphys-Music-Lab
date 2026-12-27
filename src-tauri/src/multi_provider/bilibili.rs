@@ -2,13 +2,16 @@
 use super::{client::Registration, identity, protocol::Error, registry::ProviderRegistry, OnlineProviderId, ProviderCapabilities, ProviderId, VideoPartMetadata};
 use crate::provider::ProviderLaunch;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, sync::{Arc, Mutex}};
+use hashlink::LinkedHashMap;
+use std::{path::Path, sync::{Arc, Mutex}};
 
 pub const METHODS: &[&str] = &["system.handshake", "system.ping", "auth.qr.start", "auth.qr.poll", "auth.qr.cancel", "auth.credential.restore", "auth.credential.check", "auth.logout", "search.videos", "video.resolve", "video.parts", "library.containers", "library.videos", "playback.resolve", "library.container", "library.verify", "library.addItems", "library.removeItems", "subtitles.get"];
 pub fn registration(root: &Path, node: &Path) -> Result<Registration, Error> {
-    let bytes = std::fs::read(node).map_err(|_| Error::Unavailable)?;
-    if format!("{:x}", Sha256::digest(bytes)) != "1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9" { return Err(Error::Unavailable); }
+    registration_with_node(root, &super::VerifiedNode::verify(node)?)
+}
+
+pub(crate) fn registration_with_node(root: &Path, runtime: &super::VerifiedNode<'_>) -> Result<Registration, Error> {
+    let node = runtime.0;
     let main = root.join("providers/node/bilibili/main.mjs");
     if !main.is_file() || !root.join("providers/node/bilibili/node_modules/ajv/package.json").is_file() { return Err(Error::Unavailable); }
     let profile = ProviderCapabilities::bilibili();
@@ -18,10 +21,10 @@ pub fn registration(root: &Path, node: &Path) -> Result<Registration, Error> {
 pub struct BilibiliService {
     pub registry: Arc<ProviderRegistry>,
     queue: Option<Arc<crate::queue::QueueService>>,
-    covers: Mutex<BTreeMap<String, (u64, String)>>,
+    covers: Mutex<LinkedHashMap<String, (u64, String)>>,
 }
 impl BilibiliService {
-    pub fn new(registry: Arc<ProviderRegistry>) -> Self { Self { registry, queue: None, covers: Mutex::new(BTreeMap::new()) } }
+    pub fn new(registry: Arc<ProviderRegistry>) -> Self { Self { registry, queue: None, covers: Mutex::new(LinkedHashMap::new()) } }
     pub fn with_queue(mut self, queue: Option<Arc<crate::queue::QueueService>>) -> Self {
         self.queue = queue;
         self
@@ -58,7 +61,7 @@ impl BilibiliService {
     pub(crate) fn cover_url(&self, bvid: &str, speculative: bool) -> Result<String, Error> {
         identity::TrackRef::bilibili(bvid, "1").map_err(|_| Error::Context)?;
         let generation = self.ready_generation()?;
-        if let Some((epoch, url)) = self.covers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(bvid).cloned() {
+        if let Some((epoch, url)) = self.covers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).to_back(bvid).map(|entry| entry.clone()) {
             if epoch == generation { return Ok(url); }
         }
         let params = json!({"input": bvid});
@@ -76,7 +79,7 @@ impl BilibiliService {
         let mut covers = self.covers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for row in rows {
             if let (Some(bvid), Some(url)) = (row["bvid"].as_str().or_else(|| row["ref"]["bvid"].as_str()), row["coverUrl"].as_str()) {
-                if covers.len() >= 2048 && !covers.contains_key(bvid) { covers.pop_first(); }
+                if covers.len() >= 2048 && !covers.contains_key(bvid) { covers.pop_front(); }
                 covers.insert(bvid.to_owned(), (generation, url.to_owned()));
             }
         }

@@ -6,10 +6,11 @@ Stage G Node runtime/providers (all npm runtime dependencies), changed Rust depe
 
 Retain this directory and THIRD_PARTY_NOTICES.md when redistributing the portable package. All notice files are copied byte-for-byte from installed/locked upstream resources. No reference/probe executable is supplied here.
 
-Entries: 112. Missing/mismatched notice texts: 0.
+Entries: 114. Missing/mismatched notice texts: 0.
 
 | Kind | Name | Version / commit | License |
 | --- | --- | --- | --- |
+| frontend-runtime | @material/material-color-utilities | 0.4.0 | Apache-2.0 |
 | frontend-runtime | @tauri-apps/api | 2.11.1 | Apache-2.0 OR MIT |
 | frontend-runtime | react | 19.2.8 | MIT |
 | frontend-runtime | react-dom | 19.2.8 | MIT |
@@ -115,6 +116,7 @@ Entries: 112. Missing/mismatched notice texts: 0.
 | runtime | CPython | 3.13.15 | PSF-2.0 AND embedded third-party notices |
 | runtime | Node.js | 24.22.2 | MIT AND bundled third-party licenses (see complete Node LICENSE) |
 | rust-change | futures-util | 0.3.32 | MIT OR Apache-2.0 |
+| rust-change | hashlink | 0.12.1 | MIT OR Apache-2.0 |
 | rust-change | image | 0.25.10 | MIT OR Apache-2.0 |
 | rust-change | regex | 1.13.0 | MIT OR Apache-2.0 |
 | rust-change | reqwest | 0.12.28 | MIT OR Apache-2.0 |

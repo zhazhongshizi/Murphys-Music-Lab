@@ -390,6 +390,7 @@ impl QueueService {
             .or_else(|| (!next.is_empty()).then_some(0));
         persist_items(
             &self.persistence,
+            &state.items,
             &next,
             selected.map(|i| next[i].id.as_str()),
         )?;
@@ -422,6 +423,7 @@ impl QueueService {
         next.push(item);
         persist_items(
             &self.persistence,
+            &state.items,
             &next,
             state
                 .selected_index
@@ -470,7 +472,7 @@ impl QueueService {
             .as_ref()
             .and_then(|id| next.iter().position(|t| &t.id == id))
             .unwrap_or(0);
-        persist_items(&self.persistence, &next, Some(&next[selected].id))?;
+        persist_items(&self.persistence, &state.items, &next, Some(&next[selected].id))?;
         state.items = next;
         state.selected_index = Some(selected);
         state.generation = state.generation.saturating_add(1);
@@ -478,10 +480,23 @@ impl QueueService {
     }
 
     pub fn remove(&self, index: usize) -> Result<QueueSnapshot, QueueError> {
+        self.remove_where(|_| Some(index))
+    }
+
+    pub(crate) fn remove_id(&self, id: &str) -> Result<QueueSnapshot, QueueError> {
+        self.remove_where(|items| items.iter().position(|item| item.id == id))
+    }
+
+    fn remove_where(&self, locate: impl FnOnce(&[QueueTrack]) -> Option<usize>)
+        -> Result<QueueSnapshot, QueueError>
+    {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = locate(&state.items) else {
+            return Ok(snapshot_from(&state));
+        };
         if index >= state.items.len() {
             return Err(QueueError::InvalidIndex);
         }
@@ -489,6 +504,7 @@ impl QueueService {
         next.remove(index);
         persist_items(
             &self.persistence,
+            &state.items,
             &next,
             adjust_selection_after_remove(state.selected_index, index, next.len())
                 .and_then(|i| next.get(i))
@@ -517,6 +533,7 @@ impl QueueService {
         next.insert(to, item);
         persist_items(
             &self.persistence,
+            &state.items,
             &next,
             state
                 .selected_index
@@ -540,10 +557,27 @@ impl QueueService {
     }
 
     pub fn select(&self, index: usize) -> Result<QueueTrack, QueueError> {
+        self.select_with(|_| Some(index))?.ok_or(QueueError::InvalidIndex)
+    }
+
+    pub(crate) fn track(&self, id: &str) -> Option<QueueTrack> {
+        self.with_view(|q| q.index_of(id).map(|i| q.items[i].clone()))
+    }
+
+    // Decide and persist under one write guard. A concurrent reorder cannot
+    // change the identity at the selected position between these steps.
+    pub(crate) fn select_with(&self, choose: impl FnOnce(QueueView<'_>) -> Option<usize>)
+        -> Result<Option<QueueTrack>, QueueError>
+    {
         let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(index) = choose(QueueView {
+            generation: state.generation,
+            selected_index: state.selected_index,
+            items: &state.items,
+        }) else { return Ok(None) };
         let track = state
             .items
             .get(index)
@@ -556,7 +590,7 @@ impl QueueService {
             state.selected_index = Some(index);
             state.generation = state.generation.saturating_add(1);
         }
-        Ok(track)
+        Ok(Some(track))
     }
 
     pub fn append_history(&self, track: &QueueTrack) -> Result<(), QueueError> {
@@ -571,25 +605,9 @@ impl QueueService {
         id: &str,
         generation: u64,
     ) -> Result<Option<QueueTrack>, QueueError> {
-        let mut state = self
-            .state
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.generation != generation {
-            return Ok(None);
-        }
-        let Some(index) = state.items.iter().position(|track| track.id == id) else {
-            return Ok(None);
-        };
-        let track = state.items[index].clone();
-        self.persistence
-            .save_queue_selection(&track.id)
-            .map_err(map_persistence_error)?;
-        if state.selected_index != Some(index) {
-            state.selected_index = Some(index);
-            state.generation = state.generation.saturating_add(1);
-        }
-        Ok(Some(track))
+        self.select_with(|queue| {
+            (queue.generation == generation).then(|| queue.index_of(id)).flatten()
+        })
     }
 }
 
@@ -609,12 +627,20 @@ pub(crate) fn validate_items(items: &[QueueTrack]) -> Result<(), QueueError> {
 
 fn persist_items(
     persistence: &PersistenceService,
+    old: &[QueueTrack],
     items: &[QueueTrack],
     selected: Option<&str>,
 ) -> Result<(), QueueError> {
-    let persisted = items.iter().map(QueueTrack::persisted).collect::<Vec<_>>();
+    let start = old.iter().zip(items).take_while(|(a, b)| a == b).count();
+    let end = if old.len() == items.len() {
+        items.len() - old[start..].iter().rev().zip(items[start..].iter().rev())
+            .take_while(|(a, b)| a == b).count()
+    } else {
+        items.len()
+    };
+    let changed = items[start..end].iter().map(QueueTrack::persisted).collect::<Vec<_>>();
     persistence
-        .replace_queue_selected(&persisted, selected)
+        .save_queue_range(start, &changed, items.len(), selected, None)
         .map_err(map_persistence_error)
 }
 
@@ -694,6 +720,43 @@ mod tests {
             duration_ms: 123_000,
             cover_cache_key: None,
         }
+    }
+
+    #[test]
+    fn selection_and_removal_follow_track_identity_across_reorder() {
+        let test = TestQueue::new();
+        let queue = &test.service;
+        queue.replace(vec![track("one"), track("two"), track("three")]).unwrap();
+        let selected = queue.select_with(|view| {
+            assert!(matches!(queue.state.try_read(), Err(std::sync::TryLockError::WouldBlock)));
+            view.index_of("two")
+        }).unwrap().unwrap();
+        assert_eq!(selected.id, "two");
+        let moved = queue.move_item(1, 2).unwrap();
+        assert_eq!(moved.items[moved.selected_index.unwrap()].id, "two");
+        let remaining = queue.remove_id("two").unwrap();
+        assert_eq!(remaining.items, vec![track("one"), track("three")]);
+    }
+
+    #[test]
+    fn incremental_edits_only_persist_changed_positions() {
+        let root = std::env::temp_dir().join(format!("queue-{}.db", uuid::Uuid::new_v4()));
+        let queue = QueueService::open(&root).unwrap();
+        let changes = || queue.persistence.connection().unwrap()
+            .query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)).unwrap();
+        queue.replace(vec![track("one"), track("two"), track("three")]).unwrap();
+        let before = changes();
+        queue.enqueue(track("four")).unwrap();
+        assert_eq!(changes() - before, 2); // new row and resume selection
+        let before = changes();
+        queue.move_item(1, 2).unwrap();
+        assert_eq!(changes() - before, 3);
+        let before = changes();
+        let after = queue.remove(3).unwrap();
+        assert_eq!(changes() - before, 2);
+        drop(queue);
+        assert_eq!(QueueService::open(&root).unwrap().snapshot().items, after.items);
+        let _ = std::fs::remove_file(root);
     }
 
     #[test]

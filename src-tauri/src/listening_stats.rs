@@ -7,9 +7,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[derive(Default)]
 pub struct ListeningStats {
     current: Option<Listen>,
+    backlog: std::collections::VecDeque<ListeningWrite>,
+    retry_after: Option<Instant>,
     sampled: Option<Instant>,
     pub storage_available: bool,
 }
+// Keep each original timestamp and qualification across track changes.
+struct ListeningWrite {
+    id: String,
+    title: String,
+    artist: String,
+    elapsed: u64,
+    qualified: bool,
+    ended: u64,
+}
+
 struct Listen {
     id: String,
     title: String,
@@ -62,6 +74,9 @@ impl ListeningStats {
         now: Instant,
         persistence: &PersistenceService,
     ) {
+        if self.retry_after.is_some_and(|deadline| now >= deadline) {
+            self.drain(persistence, now);
+        }
         let changed = match (&self.current, &snapshot.current_track) {
             (Some(current), Some(track)) => {
                 current.id != track.id || current.generation != snapshot.generation
@@ -70,7 +85,7 @@ impl ListeningStats {
             _ => true,
         };
         if changed {
-            self.flush(persistence);
+            self.capture(persistence, now);
             self.current = snapshot.current_track.as_ref().map(|track| Listen {
                 id: track.id.clone(),
                 title: track.title.clone(),
@@ -119,38 +134,160 @@ impl ListeningStats {
             value.pending_qualified = true;
         }
         if value.pending >= 15_000 || !value.playing || value.pending_qualified {
-            self.flush(persistence);
+            self.capture(persistence, now);
         }
     }
     pub fn flush(&mut self, persistence: &PersistenceService) {
-        let Some(value) = &mut self.current else {
-            return;
-        };
-        if value.pending == 0 && !value.pending_qualified {
+        self.retry_after = None;
+        self.capture(persistence, Instant::now());
+        while !self.backlog.is_empty() && self.storage_available {
+            self.drain(persistence, Instant::now());
+        }
+    }
+
+    fn capture(&mut self, persistence: &PersistenceService, now: Instant) {
+        if let Some(value) = &mut self.current {
+            if value.pending != 0 || value.pending_qualified {
+                // Bound memory even if the disk remains unavailable for hours.
+                if self.backlog.len() == 1024 {
+                    self.backlog.pop_front();
+                }
+                self.backlog.push_back(ListeningWrite {
+                    id: value.id.clone(),
+                    title: value.title.clone(),
+                    artist: value.artist.clone(),
+                    elapsed: std::mem::take(&mut value.pending),
+                    qualified: std::mem::take(&mut value.pending_qualified),
+                    ended: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                });
+            }
+        }
+        if self.retry_after.is_none() {
+            self.drain(persistence, now);
+        }
+    }
+
+    fn drain(&mut self, persistence: &PersistenceService, now: Instant) {
+        const BATCH: usize = 32;
+        let count = self.backlog.len().min(BATCH);
+        if count == 0 {
+            self.retry_after = None;
             return;
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
-        self.storage_available = persistence
-            .record_listening(
-                &value.id,
-                &value.title,
-                &value.artist,
-                value.pending,
-                value.pending_qualified,
-                now,
-            )
-            .is_ok();
-        value.pending = 0;
-        value.pending_qualified = false;
+        // Keep every entry until the entire transaction commits. A malformed
+        // row cannot block valid entries behind it.
+        let result = (|| {
+            use crate::persistence::PersistenceError;
+            let connection = persistence.listening_connection()?;
+            let tx = PersistenceService::begin_listening(&connection)?;
+            for write in self.backlog.iter().take(count) {
+                match PersistenceService::append_listen(
+                    &tx,
+                    &write.id,
+                    &write.title,
+                    &write.artist,
+                    write.elapsed,
+                    write.qualified,
+                    write.ended,
+                ) {
+                    Ok(()) | Err(PersistenceError::InvalidData) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            tx.commit().map_err(|_| PersistenceError::Unavailable)
+        })();
+        self.storage_available = result.is_ok();
+        if self.storage_available {
+            self.backlog.drain(..count);
+        }
+        self.retry_after = (!self.backlog.is_empty()).then_some(now + Duration::from_secs(2));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn batch_failure_rolls_back_then_retries_in_bounded_chunks() {
+        let root = std::env::temp_dir().join(format!("listen-batch-{}", uuid::Uuid::new_v4()));
+        let db = PersistenceService::open(&root.join("state.sqlite3")).unwrap();
+        let mut stats = ListeningStats::new();
+        for n in 0..65 {
+            stats.backlog.push_back(ListeningWrite {
+                id: format!("song-{n}"),
+                title: "Song".into(),
+                artist: "Artist".into(),
+                elapsed: 1000,
+                qualified: true,
+                ended: crate::personal::now_ms(),
+            });
+        }
+        db.connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER fail_batch BEFORE INSERT ON listening_totals
+             WHEN NEW.track_id='song-17' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+            )
+            .unwrap();
+        stats.drain(&db, Instant::now());
+        assert_eq!(stats.backlog.len(), 65);
+        assert_eq!(db.listening_report().unwrap()["totalMs"], 0);
+        db.connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_batch")
+            .unwrap();
+        stats.drain(&db, Instant::now());
+        assert_eq!(stats.backlog.len(), 33);
+        assert_eq!(db.listening_report().unwrap()["qualifiedPlays"], 32);
+        stats.flush(&db);
+        assert!(stats.backlog.is_empty());
+        assert_eq!(db.listening_report().unwrap()["totalMs"], 65_000);
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn busy_writer_preserves_qualification_and_time_across_track_change() {
+        let root = std::env::temp_dir().join(format!("listen-{}", uuid::Uuid::new_v4()));
+        let path = root.join("state.sqlite3");
+        let db = PersistenceService::open(&path).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut stats = ListeningStats::new();
+        let mut player = PlayerSnapshot::idle();
+        player.current_track = Some(crate::player::TrackSummary {
+            id: "first".into(),
+            title: "First".into(),
+            artist: "Artist".into(),
+            source: None,
+        });
+        player.state = PlayerState::Playing;
+        player.duration_ms = Some(30_000);
+        let start = Instant::now();
+        for i in 0..=16 {
+            player.position_ms = i * 1000;
+            stats.observe(&player, start + Duration::from_secs(i), &db);
+        }
+        assert!(!stats.storage_available);
+        player.generation += 1;
+        player.current_track.as_mut().unwrap().id = "second".into();
+        stats.observe(&player, start + Duration::from_secs(16), &db);
+        other.execute_batch("ROLLBACK").unwrap();
+        stats.observe(&player, start + Duration::from_secs(19), &db);
+        assert!(stats.storage_available);
+        stats.flush(&db);
+        let report = db.listening_report().unwrap();
+        assert_eq!(report["totalMs"], 16_000);
+        assert_eq!(report["qualifiedPlays"], 1);
+        assert_eq!(report["items"][0]["id"], "first");
+        drop(other);
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn explicit_small_seek_rebases_position_without_adding_seek_distance() {
         let root = std::env::temp_dir().join(format!("listen-{}", uuid::Uuid::new_v4()));

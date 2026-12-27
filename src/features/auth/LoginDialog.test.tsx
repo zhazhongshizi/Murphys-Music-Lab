@@ -35,6 +35,42 @@ describe("QR login dialog", () => {
     cleanup();
   });
 
+  it("临时断线期间不要求重新扫码，重连或失效后同步更新已打开的窗口", () => {
+    const props = { onAuthChange: vi.fn(), onClose: vi.fn() };
+    const view = render(<LoginDialog {...props} auth={{ state: "unavailable" }} />);
+    expect(screen.getByText("QQ 音乐暂时无法连接")).toBeInTheDocument();
+    expect(screen.queryByText("QQ 扫码")).not.toBeInTheDocument();
+    expect(screen.getByText("重试连接")).toBeInTheDocument();
+    expect(screen.getByText("退出登录")).toBeInTheDocument();
+    view.rerender(<LoginDialog {...props} auth={{ state: "authenticated", account: { musicId: "123", loginMethod: "qq" } }} />);
+    expect(screen.getByText("账号 123")).toBeInTheDocument();
+    view.rerender(<LoginDialog {...props} auth={{ state: "signedOut" }} />);
+    expect(screen.getByText("QQ 扫码")).toBeInTheDocument();
+  });
+
+  it("手动重连不会重复请求，退出后忽略迟到的恢复结果", async () => {
+    const restored = { state: "authenticated", account: { musicId: "123", loginMethod: "qq" } } as const;
+    let finish!: (value: typeof restored) => void;
+    const pending = new Promise<typeof restored>(resolve => { finish = resolve; });
+    const client = {
+      start: vi.fn(),
+      cancel: vi.fn(),
+      recover: vi.fn(() => pending),
+      logout: vi.fn(async () => ({ upstreamRevoked: true, coverCacheCleared: true })),
+    };
+    const onAuthChange = vi.fn();
+    const user = userEvent.setup();
+    render(<LoginDialog auth={{ state: "unavailable" }} client={client} onAuthChange={onAuthChange} onClose={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "重试连接" }));
+    expect(screen.getByRole("button", { name: "正在重连…" })).toBeDisabled();
+    expect(client.recover).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "退出登录" }));
+    await act(async () => finish(restored));
+    expect(onAuthChange).toHaveBeenCalledOnce();
+    expect(onAuthChange).toHaveBeenCalledWith({ state: "signedOut" });
+    expect(client.start).not.toHaveBeenCalled();
+  });
+
   it("用 Blob Object URL 展示二维码，并在卸载时取消会话和撤销 URL", async () => {
     const client = {
       start: vi.fn(async () => START),

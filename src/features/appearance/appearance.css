@@ -1,0 +1,160 @@
+/* Album-identity desktop-only styling, static material plates, and Settings entry.
+ * Intentionally gated to `.app-shell[data-desktop-shell="true"]` and `.rhine-mode` so
+ * Remote WebUI and Terminal Mini Mode remain completely unaffected.
+ */
+
+.album-material-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-repeat: repeat;
+}
+
+.album-material-layer--stage {
+  z-index: -1;
+  -webkit-mask-image:
+    linear-gradient(90deg, #000 0%, #000 24%, transparent 52%),
+    linear-gradient(180deg, transparent 24px, #000 22%, #000 78%, transparent calc(100% - 24px));
+  mask-image:
+    linear-gradient(90deg, #000 0%, #000 24%, transparent 52%),
+    linear-gradient(180deg, transparent 24px, #000 22%, #000 78%, transparent calc(100% - 24px));
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+.album-material-layer--immersive {
+  z-index: 0;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, transparent 22%, transparent 78%, #000 100%);
+  mask-image: linear-gradient(90deg, #000 0%, transparent 22%, transparent 78%, #000 100%);
+}
+
+.album-material-layer--rhine {
+  z-index: 0;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, transparent 26%, transparent 74%, #000 100%);
+  mask-image: linear-gradient(90deg, #000 0%, transparent 26%, transparent 74%, #000 100%);
+}
+
+.album-material-layer--preview {
+  z-index: 0;
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, rgb(0 0 0 / 50%) 14%, transparent 28%);
+  mask-image: linear-gradient(90deg, #000 0%, rgb(0 0 0 / 50%) 14%, transparent 28%);
+}
+
+@media (max-width: 959px) {
+  .album-material-layer--stage {
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 22%, transparent 50%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 22%, transparent 50%);
+    -webkit-mask-composite: source-over;
+    mask-composite: add;
+  }
+}
+
+/* Desktop Normal Mode custom album theme overrides (never applied when data-album-theme="native") */
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] {
+  background:
+    radial-gradient(ellipse at 14% 24%, color-mix(in srgb, var(--cover-primary) 42%, transparent), transparent 68%),
+    radial-gradient(ellipse at 86% 84%, color-mix(in srgb, var(--cover-vibrant) 22%, transparent), transparent 68%),
+    var(--album-base, #11151e);
+  color: var(--album-ink, #f7f8fc);
+  --paper: var(--album-ink, #f7f8fc);
+  --paper-muted: var(--album-muted, #d2d8e1);
+  --patina: var(--album-muted, #aeb9c8);
+  --lichen: var(--album-accent, #e4ebf7);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--album-focus, var(--lichen)) 72%, transparent);
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-cover-tone="light"] {
+  --paper: var(--cover-on-surface);
+  --paper-muted: var(--cover-on-surface-muted);
+  --patina: var(--cover-on-surface-muted);
+  --lichen: var(--cover-accent-light);
+  --line: var(--cover-line-light);
+  --glass-fill: color-mix(in srgb, #ffffff 34%, color-mix(in srgb, var(--cover-surface-raised, #edf2f0) 46%, transparent));
+  --glass-edge: color-mix(in srgb, var(--album-edge, rgb(24 33 31 / 20%)) 58%, rgb(255 255 255 / 64%));
+  background:
+    radial-gradient(ellipse at 12% 20%, color-mix(in srgb, var(--cover-primary) 28%, transparent), transparent 70%),
+    radial-gradient(ellipse at 88% 85%, color-mix(in srgb, var(--cover-vibrant) 18%, transparent), transparent 70%),
+    var(--cover-surface-base);
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] .stage__cover-column > .album-artwork {
+  border-color: color-mix(in srgb, var(--album-edge, rgb(24 33 31 / 24%)) 55%, rgb(15 20 25 / 22%));
+}
+
+/* Custom-theme-only Standard Stage lyrics readability: avoid double opacity attenuation on pre-muted colors */
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] .lyrics-scroll:not(.lyrics-scroll--immersive) .lyrics-scroll__line--past,
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] .lyrics-scroll:not(.lyrics-scroll--immersive) .lyrics-scroll__line--upcoming {
+  opacity: 1;
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] .lyrics-scroll:not(.lyrics-scroll--immersive) .lyrics-scroll__line:not(.lyrics-scroll__line--active) .lyrics-scroll__romanized {
+  color: var(--lyric-stroke-sub-muted, var(--album-muted, var(--paper-muted)));
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"] .lyrics-scroll:not(.lyrics-scroll--immersive) .lyrics-scroll__eyebrow {
+  opacity: 0.92;
+  color: var(--album-muted, var(--paper-muted));
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-cover-tone="light"] .stage__cover-column > .album-artwork {
+  border-color: color-mix(in srgb, var(--album-edge, rgb(24 33 31 / 24%)) 55%, rgb(15 20 25 / 22%));
+  box-shadow:
+    0 22px 54px -16px rgb(20 26 32 / 26%),
+    0 0 0 1px rgb(15 20 25 / 12%);
+}
+
+/* Keep Library/Search/Playlists on a readable dark slate base while echoing album accent on highlights, dock, and focus. */
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-view="library"] {
+  --paper: #f7f8fc;
+  --paper-muted: #d2d8e1;
+  --patina: #aeb9c8;
+  --lichen: var(--album-accent, #e4ebf7);
+  background:
+    radial-gradient(ellipse at 14% 20%, color-mix(in srgb, var(--cover-primary) 28%, transparent), transparent 68%),
+    linear-gradient(145deg, #1b222d, #11151d);
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-view="library"] .catalog-table__active {
+  background: color-mix(in srgb, var(--album-accent, var(--lichen)) 18%, rgb(255 255 255 / 6%));
+  box-shadow: inset 3px 0 0 var(--album-accent, var(--lichen));
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-view="library"] .library-sidebar__item--active {
+  border-color: color-mix(in srgb, var(--album-accent, var(--lichen)) 46%, var(--glass-edge));
+  background: color-mix(in srgb, var(--album-accent, var(--lichen)) 16%, rgb(255 255 255 / 6%));
+}
+
+.app-shell.app-shell--normal[data-desktop-shell="true"][data-album-theme="custom"][data-view="library"] .player-bar[data-variant="dock"] {
+  border-color: color-mix(in srgb, var(--album-accent, var(--lichen)) 32%, var(--glass-edge));
+}
+
+/* StageSettings menu entry for Color Lab */
+.stage-settings__appearance-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+
+.stage-settings__appearance-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--paper-muted);
+  max-width: 55%;
+}
+
+.stage-settings__appearance-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (forced-colors: active) {
+  .album-material-layer {
+    display: none !important;
+  }
+}

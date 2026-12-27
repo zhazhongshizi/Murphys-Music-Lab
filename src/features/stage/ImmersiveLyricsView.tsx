@@ -26,6 +26,11 @@ import {
 } from "./coverPalette";
 import { activeLyricIndexAt, formatLyricSourceLabel, pastLyricCountAt } from "./lyricSelection";
 import { ScrollingLyrics } from "./ScrollingLyrics";
+import { MaterialLayer } from "../appearance/MaterialLayer";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
+import { stripLyricFonts } from "../appearance/lyricFonts";
+import { resolveAppearance } from "../appearance/resolveAppearance";
+import type { Stroke } from "../appearance/types";
 import "./immersive-lyrics.css";
 
 export const IMMERSIVE_THEME_STORAGE_KEY = "qqmusic_immersive_lyric_theme";
@@ -115,12 +120,20 @@ function ImmersiveTimeline({ durationMs }: { readonly durationMs: number }) {
 function ImmersiveLyricCanvas({
   track,
   effectiveMotionEnabled,
+  stroke,
+  customPaletteActive,
+  lyricFontStyle,
+  lyricFontKey,
   playbackActive,
   showTranslation,
   showRomanization,
 }: {
   readonly track: NonNullable<ReturnType<typeof getCurrentTrack>>;
   readonly effectiveMotionEnabled: boolean;
+  readonly stroke: Stroke;
+  readonly customPaletteActive: boolean;
+  readonly lyricFontStyle?: CSSProperties;
+  readonly lyricFontKey?: string;
   readonly playbackActive: boolean;
   readonly showTranslation: boolean;
   readonly showRomanization: boolean;
@@ -143,6 +156,11 @@ function ImmersiveLyricCanvas({
       onSeek={playerActions.seek}
       variant="immersive"
       wordMotionEnabled={effectiveMotionEnabled}
+      allowLineMotion={effectiveMotionEnabled}
+      stroke={stroke}
+      customPaletteActive={customPaletteActive}
+      lyricFontStyle={lyricFontStyle}
+      lyricFontKey={lyricFontKey}
       playbackActive={playbackActive}
       showTranslation={showTranslation}
       showRomanization={showRomanization}
@@ -200,9 +218,77 @@ export function ImmersiveLyricsView({
   const likePendingIds = usePlayerSelector(selectLikePendingIds);
   const playbackError = usePlayerSelector(selectPlaybackError);
 
-  const { resolvedTone, style: lyricFlowStyle } = useMemo(
+  const appearance = useAppearanceContext();
+  const { resolvedTone, style: nativeLyricFlowStyle } = useMemo(
     () => deriveImmersiveLyricTokens(palette, theme),
     [palette, theme],
+  );
+  const appearanceColorPrefs = useMemo(
+    () => (appearance ? stripLyricFonts(appearance.committed) : null),
+    [
+      appearance?.committed.mode,
+      appearance?.committed.monetStyle,
+      appearance?.committed.fixedId,
+      appearance?.committed.frozenStops,
+      appearance?.committed.stageTone,
+      appearance?.committed.material,
+      appearance?.committed.strength,
+      appearance?.committed.lyricSource,
+      appearance?.committed.lyricId,
+      appearance?.committed.stageStroke,
+      appearance?.committed.immersiveStroke,
+    ],
+  );
+  const immersiveAppearance = useMemo(() => {
+    if (!appearance || !appearanceColorPrefs) return null;
+    return resolveAppearance({
+      preferences: appearanceColorPrefs,
+      nativePalette: appearance.nativePalette,
+      coverAnalysis: appearance.coverAnalysis,
+      view: "lyrics",
+      uiMode: "normal",
+      immersiveTheme: theme,
+      hasTrack: Boolean(track),
+      glowIntensity,
+      lyricMotionEnabled,
+      stageWordSweepEnabled: appearance.stageWordSweepEnabled,
+      gameModeActive,
+      reducedMotion: appearance.reducedMotion,
+      forcedColors: appearance.forcedColors,
+    });
+  }, [
+    appearanceColorPrefs,
+    appearance?.nativePalette,
+    appearance?.coverAnalysis,
+    appearance?.stageWordSweepEnabled,
+    appearance?.reducedMotion,
+    appearance?.forcedColors,
+    theme,
+    track,
+    glowIntensity,
+    lyricMotionEnabled,
+    gameModeActive,
+  ]);
+
+  const effectiveTone = immersiveAppearance ? immersiveAppearance.immersiveResolvedTone : resolvedTone;
+  const lyricFlowStyle = immersiveAppearance ? immersiveAppearance.immersiveStyle : nativeLyricFlowStyle;
+  const effectiveGlowIntensity = immersiveAppearance
+    ? immersiveAppearance.immersiveGlowIntensity
+    : (glowIntensity === "off" ? "subtle" : glowIntensity);
+  const effectiveGlowColors = immersiveAppearance
+    ? immersiveAppearance.glowColors
+    : {
+        primary: palette.primary,
+        vibrant: palette.vibrant,
+        ambient: palette.ambient,
+        top: palette.top,
+      };
+  const effectiveGlowKey = immersiveAppearance
+    ? `${immersiveAppearance.glowPaletteKey}:${effectiveTone}`
+    : `${glowPaletteKey}:${effectiveTone}`;
+  const effectiveStroke = appearance?.committed.immersiveStroke ?? "existing";
+  const customPaletteActive = Boolean(
+    appearance && (immersiveAppearance?.themeActive || appearance.committed.lyricSource !== "theme"),
   );
 
   const effectiveMotionEnabled = lyricMotionEnabled && !gameModeActive;
@@ -237,7 +323,7 @@ export function ImmersiveLyricsView({
         aria-hidden={closing || undefined}
         className="immersive-lyrics immersive-lyrics--empty"
         data-closing={closing ? "true" : undefined}
-        data-tone={resolvedTone}
+        data-tone={effectiveTone}
         id={closing ? undefined : "main-content"}
         inert={closing || undefined}
         style={lyricFlowStyle}
@@ -279,23 +365,29 @@ export function ImmersiveLyricsView({
       className="immersive-lyrics"
       data-closing={closing ? "true" : undefined}
       data-playing={isPlaying}
-      data-tone={resolvedTone}
+      data-tone={effectiveTone}
       data-motion={effectiveMotionEnabled ? "on" : "off"}
       id={closing ? undefined : "main-content"}
       inert={closing || undefined}
       style={lyricFlowStyle}
     >
       <div aria-hidden="true" className="immersive-lyrics__ambient">
+        <MaterialLayer
+          materialId={immersiveAppearance?.materialId ?? null}
+          opacity={immersiveAppearance?.materialOpacityImmersive ?? 0}
+          tone={effectiveTone}
+          scene="immersive"
+        />
         <CachedGlow
-          kind={resolvedTone === "light" ? "immersive-light" : "immersive-dark"}
-          paletteKey={`${glowPaletteKey}:${resolvedTone}`}
+          kind={effectiveTone === "light" ? "immersive-light" : "immersive-dark"}
+          paletteKey={effectiveGlowKey}
           renderable={staticVisualRenderable}
           animate={glowAnimate}
-          intensity={glowIntensity === "off" ? "subtle" : glowIntensity}
-          primaryColor={palette.primary}
-          vibrantColor={palette.vibrant}
-          ambientColor={palette.ambient}
-          topColor={palette.top}
+          intensity={effectiveGlowIntensity}
+          primaryColor={effectiveGlowColors.primary}
+          vibrantColor={effectiveGlowColors.vibrant}
+          ambientColor={effectiveGlowColors.ambient}
+          topColor={effectiveGlowColors.top}
         />
       </div>
 
@@ -357,6 +449,10 @@ export function ImmersiveLyricsView({
         <ImmersiveLyricCanvas
           track={track}
           effectiveMotionEnabled={effectiveMotionEnabled}
+          stroke={effectiveStroke}
+          customPaletteActive={customPaletteActive}
+          lyricFontStyle={appearance?.lyricFontStyle}
+          lyricFontKey={appearance?.lyricFontKey}
           playbackActive={playbackActive}
           showTranslation={showTranslation}
           showRomanization={showRomanization}

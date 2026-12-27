@@ -14,13 +14,38 @@ from qqmusic_provider.auth import AuthSource, QrArtifact, QrCheck
 from qqmusic_provider.catalog import CatalogSource
 from qqmusic_provider.library import LibrarySource
 from qqmusic_provider.logging import SafeLogger
-from qqmusic_provider.protocol import Request
+from qqmusic_provider.protocol import ProtocolViolation, Request
 from qqmusic_provider.runtime import ProviderRuntime, run
 
 _ROOT = Path(__file__).resolve().parents[2]
 _FIXTURES = _ROOT / "tests" / "fixtures" / "provider-v1"
 _SCHEMA = json.loads((_ROOT / "contracts" / "protocol-v1.schema.json").read_text(encoding="utf-8"))
 _PROTOCOL_VALIDATOR = Draft202012Validator(_SCHEMA)
+
+
+@pytest.mark.anyio
+async def test_playback_admitted_ahead_of_waiting_browse() -> None:
+    runtime = ProviderRuntime(catalog_source=_OfflineCatalog())
+    entered = anyio.Event()
+    started = anyio.Event()
+
+    async def browse() -> None:
+        started.set()
+        async with runtime._read_slot("search.songs"):
+            entered.set()
+
+    async with (
+        anyio.create_task_group() as tasks,
+        runtime._read_slot("search.songs"),
+        runtime._read_slot("search.songs"),
+        runtime._read_slot("search.songs"),
+    ):
+        tasks.start_soon(browse)
+        await started.wait()
+        with anyio.fail_after(1):
+            async with runtime._read_slot("playback.resolve"):
+                assert not entered.is_set()
+    assert entered.is_set()
 
 
 class _OfflineCatalog(CatalogSource):
@@ -276,6 +301,19 @@ def test_first_request_must_be_handshake() -> None:
     assert exit_code == 2
     assert frames == []
     assert "handshake_required" in stderr
+
+
+def test_compact_host_ids_keep_exact_duplicate_detection() -> None:
+    runtime = ProviderRuntime(catalog_source=_OfflineCatalog())
+    runtime.admit(Request("handshake-1", "system.handshake", {"protocolVersion": 1}))
+    for i in reversed(range(1, 10_001)):
+        runtime.admit(Request(f"host-{i}", "system.ping", {}))
+    assert len(runtime._host_id_blocks) == 10
+    assert len(runtime._seen_request_ids) == 1
+    runtime.admit(Request("host-01", "system.ping", {}))
+    for key in ("host-1", "host-01", "host-1024", "host-10000", "handshake-1"):
+        with pytest.raises(ProtocolViolation, match="duplicate_request_id"):
+            runtime.admit(Request(key, "system.ping", {}))
 
 
 def test_duplicate_request_id_is_fatal() -> None:

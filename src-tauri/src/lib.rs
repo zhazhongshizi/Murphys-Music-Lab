@@ -6,6 +6,7 @@ pub mod auth;
 pub mod catalog;
 mod commands;
 pub mod cover;
+pub mod custom_fonts;
 mod media_budget;
 mod media_cache;
 pub mod credentials;
@@ -46,6 +47,7 @@ pub mod smart_shuffle;
 pub(crate) mod smtc_artwork;
 pub(crate) mod smtc_dynamic_lyrics;
 pub(crate) mod spectrum;
+pub mod system_fonts;
 #[cfg(all(windows, not(test)))]
 mod spectrum_service;
 pub mod updates;
@@ -172,6 +174,7 @@ struct AppState {
     playback: Option<Arc<PlaybackController>>,
     playback_session: Option<Arc<PlaybackSession>>,
     local_music: Option<Arc<LocalMusicService>>,
+    custom_fonts: Option<Arc<custom_fonts::CustomFontsService>>,
     updates: Option<Arc<updates::UpdateService>>,
     #[cfg(windows)]
     smtc_artwork: Option<Arc<SmtcArtworkCoordinator>>,
@@ -209,6 +212,7 @@ impl AppState {
             playback: None,
             playback_session: None,
             local_music: None,
+            custom_fonts: None,
             updates: None,
             #[cfg(windows)]
             smtc_artwork: None,
@@ -249,28 +253,40 @@ impl AppState {
     #[cfg(windows)]
     fn initialize(app: &tauri::AppHandle) -> Self {
         let mut state = Self::bootstrap();
+        state.initialize_storage(app);
+        let scheduling = state.initialize_windows_services(app);
+        let business_provider = state.initialize_providers(app);
+        state.initialize_playback(business_provider, scheduling);
+        state
+    }
+
+    #[cfg(windows)]
+    fn initialize_storage(&mut self, app: &tauri::AppHandle) {
         let budget = Arc::new(media_budget::MediaBudget::default());
-        state.media = std::env::current_exe()
+        self.media = std::env::current_exe()
             .ok()
             .and_then(|executable| executable.parent().map(|root| root.join("media-cache")))
             .map(|root| {
                 let cache = Arc::new(media_cache::MediaCache::open(root, budget.clone()));
                 Arc::new(multi_provider::media_bridge::SmoothRuntime::new(cache))
             });
-        state.cover = std::env::current_exe()
+        self.cover = std::env::current_exe()
             .ok()
             .and_then(|executable| executable.parent().map(|root| root.join("cover-cache")))
             .and_then(|root| CoverService::with_budget(root, budget).ok())
             .map(Arc::new);
-        state.local_music = LocalMusicService::from_current_exe().ok().map(Arc::new);
+        self.local_music = LocalMusicService::from_current_exe().ok().map(Arc::new);
         if let (Some(data), Ok(exe)) = (application_data_directory(app), std::env::current_exe()) {
+            self.custom_fonts = Some(Arc::new(custom_fonts::CustomFontsService::new(
+                data.join("custom-fonts"),
+            )));
             if let Some(directory) = exe.parent() {
                 let updates = Arc::new(updates::UpdateService::new(
                     data.clone(),
                     directory.to_path_buf(),
                 ));
                 updates.schedule_startup();
-                state.updates = Some(updates);
+                self.updates = Some(updates);
             }
             let database_path = data.join("state.sqlite3");
             let migration_required =
@@ -278,41 +294,86 @@ impl AppState {
                     version.is_some_and(|v| v < persistence::LOCAL_SCHEMA_VERSION)
                 });
             if migration_guard::approve_application(&database_path) {
-                state.queue = queue_service(app).map(Arc::new);
-                state.persistence = if state.queue.is_some() {
+                self.queue = queue_service(app).map(Arc::new);
+                self.persistence = if self.queue.is_some() {
                     persistence_service(app).map(Arc::new)
                 } else {
                     None
                 };
-                if migration_required && state.queue.is_none() {
+                if migration_required && self.queue.is_none() {
                     rfd::MessageDialog::new().set_title("音乐数据升级未完成")
                         .set_description("升级事务已撤销，原始数据与升级前快照保留。本次音乐数据功能暂不可用，请保留应用数据目录并检查数据库兼容性。")
                         .set_level(rfd::MessageLevel::Error).show();
                 }
             }
         }
-        if state.persistence.is_none() || state.queue.is_none() {
+        if self.persistence.is_none() || self.queue.is_none() {
             file_logging::event("startup_storage_unavailable");
         }
+    }
+
+    #[cfg(windows)]
+    fn initialize_windows_services(&mut self, app: &tauri::AppHandle) -> Arc<game_scheduling::Scheduling> {
         let scheduling = Arc::new(game_scheduling::Scheduling::new(
-            app.clone(), state.persistence.as_ref().and_then(|db| db.load_eco_qos().ok()),
+            app.clone(), self.persistence.as_ref().and_then(|db| db.load_eco_qos().ok()),
         ));
-        state.game_scheduling = Some(scheduling.clone());
-        if state.local_music.is_none() {
+        self.game_scheduling = Some(scheduling.clone());
+        if self.local_music.is_none() {
             file_logging::event("startup_local_music_unavailable");
         }
         #[cfg(not(test))]
         {
-            let spectrum_enabled = state
+            let spectrum_enabled = self
                 .persistence
                 .as_ref()
                 .and_then(|persistence| persistence.load_settings().ok())
                 .is_some_and(|settings| settings.live_spectrum_enabled);
-            state.spectrum = Some(Arc::new(SpectrumService::new(
+            self.spectrum = Some(Arc::new(SpectrumService::new(
                 app.clone(),
                 spectrum_enabled,
             )));
         }
+        scheduling
+    }
+
+    #[cfg(windows)]
+    fn register_node_providers(&mut self, app: &tauri::AppHandle) {
+        if let (Some((root, node)), Some(data)) =
+            (node_provider_paths(app), application_data_directory(app))
+        {
+            let runtime = multi_provider::VerifiedNode::verify(&node).ok();
+            let n = runtime.as_ref().and_then(|r| multi_provider::netease::registration_with_node(&root, r).ok());
+            let b = runtime.as_ref().and_then(|r| multi_provider::bilibili::registration_with_node(&root, r).ok());
+            let registry = Arc::get_mut(&mut self.registry).expect("bootstrap registry ownership");
+            let mut register = |r| {
+                if release_smoke::active() {
+                    registry.register(r, Arc::new(release_smoke::EmptyProviderStore)).is_ok()
+                } else {
+                    registry.register_dpapi(r, data.clone()).is_ok()
+                }
+            };
+            let n = n.is_some_and(&mut register);
+            let b = b.is_some_and(&mut register);
+            if n { self.netease = Some(Arc::new(multi_provider::netease::NeteaseService::new(self.registry.clone()).with_covers(self.cover.clone()))); }
+            if b {
+                let service = Arc::new(multi_provider::bilibili::BilibiliService::new(self.registry.clone()).with_queue(self.queue.clone()));
+                if let Some(cover) = &self.cover {
+                    let service = service.clone();
+                    cover.set_bilibili_lookup(move |bvid, speculative| {
+                        service.cover_url(bvid, speculative).map_err(|_| CoverError::CoverUnavailable)
+                    });
+                }
+                self.bilibili = Some(service);
+            }
+            for id in [n.then_some(multi_provider::OnlineProviderId::Netease), b.then_some(multi_provider::OnlineProviderId::Bilibili)].into_iter().flatten() {
+                let registry = self.registry.clone();
+                std::thread::spawn(move || { let _ = registry.restore(id); });
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn initialize_providers(&mut self, app: &tauri::AppHandle) -> Arc<dyn provider::ProviderRequestPort> {
         let credential_store: Arc<dyn credentials::CredentialStore> = if release_smoke::active() {
             Arc::new(release_smoke::NoCredentials)
         } else {
@@ -348,108 +409,85 @@ impl AppState {
             },
         };
         if let Some(provider) = &qq_provider {
-            Arc::get_mut(&mut state.registry)
+            Arc::get_mut(&mut self.registry)
                 .expect("bootstrap registry ownership")
                 .attach_qq(provider.clone());
         } else {
-            state
+            self
                 .snapshot
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .provider = ProviderSnapshot::failed();
         }
-        if let (Some((root, node)), Some(data)) =
-            (node_provider_paths(app), application_data_directory(app))
-        {
-            let n = multi_provider::netease::registration(&root, &node).ok();
-            let b = multi_provider::bilibili::registration(&root, &node).ok();
-            let registry = Arc::get_mut(&mut state.registry).expect("bootstrap registry ownership");
-            let mut register = |r| {
-                if release_smoke::active() {
-                    registry.register(r, Arc::new(release_smoke::EmptyProviderStore)).is_ok()
-                } else {
-                    registry.register_dpapi(r, data.clone()).is_ok()
-                }
-            };
-            let n = n.is_some_and(&mut register);
-            let b = b.is_some_and(&mut register);
-            if n { state.netease = Some(Arc::new(multi_provider::netease::NeteaseService::new(state.registry.clone()).with_covers(state.cover.clone()))); }
-            if b {
-                let service = Arc::new(multi_provider::bilibili::BilibiliService::new(state.registry.clone()).with_queue(state.queue.clone()));
-                if let Some(cover) = &state.cover {
-                    let service = service.clone();
-                    cover.set_bilibili_lookup(move |bvid, speculative| {
-                        service.cover_url(bvid, speculative).map_err(|_| CoverError::CoverUnavailable)
-                    });
-                }
-                state.bilibili = Some(service);
+        self.register_node_providers(app);
+        if let Some(provider) = &qq_provider {
+            let auth = Arc::new(
+                AuthService::new(provider.clone(), credential_store)
+                    .with_host(provider.clone()),
+            );
+            let (event_stop, event_thread) = spawn_auth_event_bridge(
+                app,
+                provider.clone(),
+                auth.clone(),
+                self.auth_snapshot.clone(),
+            );
+            self.auth_event_stop = Some(event_stop);
+            self.auth_event_thread = event_thread;
+            let business_provider: Arc<dyn provider::ProviderRequestPort> = provider.clone();
+            self.catalog = Some(Arc::new(
+                CatalogService::new(business_provider.clone()).with_covers(self.cover.clone()),
+            ));
+            let library = Arc::new(LibraryService::new(business_provider.clone()));
+            self.library = Some(library.clone());
+            if let Some(persistence) = self.persistence.clone() {
+                self.organizer = Some(Arc::new(OrganizerService::new(library, persistence)));
             }
-            for id in [n.then_some(multi_provider::OnlineProviderId::Netease), b.then_some(multi_provider::OnlineProviderId::Bilibili)].into_iter().flatten() {
-                let registry = state.registry.clone();
-                std::thread::spawn(move || { let _ = registry.restore(id); });
-            }
+            *self
+                .auth_snapshot
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                AuthSnapshot::signed_out();
+            self.provider = Some(provider.clone());
+            self.auth = Some(auth);
+            business_provider
+        } else {
+            Arc::new(UnavailableProvider)
         }
-        let business_provider: Arc<dyn provider::ProviderRequestPort> =
-            if let Some(provider) = &qq_provider {
-                let auth = Arc::new(
-                    AuthService::new(provider.clone(), credential_store)
-                        .with_host(provider.clone()),
-                );
-                let (event_stop, event_thread) = spawn_auth_event_bridge(
-                    app,
-                    provider.clone(),
-                    auth.clone(),
-                    state.auth_snapshot.clone(),
-                );
-                state.auth_event_stop = Some(event_stop);
-                state.auth_event_thread = event_thread;
-                let business_provider: Arc<dyn provider::ProviderRequestPort> = provider.clone();
-                state.catalog = Some(Arc::new(
-                    CatalogService::new(business_provider.clone()).with_covers(state.cover.clone()),
-                ));
-                let library = Arc::new(LibraryService::new(business_provider.clone()));
-                state.library = Some(library.clone());
-                if let Some(persistence) = state.persistence.clone() {
-                    state.organizer = Some(Arc::new(OrganizerService::new(library, persistence)));
-                }
-                *state
-                    .auth_snapshot
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    AuthSnapshot::signed_out();
-                state.provider = Some(provider.clone());
-                state.auth = Some(auth);
-                business_provider
-            } else {
-                Arc::new(UnavailableProvider)
-            };
+    }
+
+    #[cfg(windows)]
+    fn initialize_playback(
+        &mut self,
+        business_provider: Arc<dyn provider::ProviderRequestPort>,
+        scheduling: Arc<game_scheduling::Scheduling>,
+    ) {
         let mut lyrics = LyricService::new(business_provider.clone());
-        if let Some(n) = &state.netease {
+        if let Some(n) = &self.netease {
             lyrics = lyrics.with_netease(n.clone());
         }
-        if let Some(b) = &state.bilibili {
+        if let Some(b) = &self.bilibili {
             lyrics = lyrics.with_bilibili(b.clone());
         }
         let lyrics = Arc::new(lyrics);
-        state.lyrics = Some(lyrics.clone());
-        state.playback = WindowsMediaPlayerEngine::new().ok().map(|player| {
+        self.lyrics = Some(lyrics.clone());
+        self.playback = WindowsMediaPlayerEngine::new().ok().map(|player| {
             let mut controller =
                 PlaybackController::new(business_provider.clone(), Box::new(player));
-            if let Some(media) = &state.media {
-                controller = controller.with_smooth(media.clone(), state.registry.clone());
+            if let Some(media) = &self.media {
+                controller = controller.with_smooth(media.clone(), self.registry.clone());
             }
-            if let Some(n) = &state.netease {
+            if let Some(n) = &self.netease {
                 controller = controller.with_netease(n.clone());
             }
-            if let Some(b) = &state.bilibili { controller = controller.with_bilibili(b.clone()); }
+            if let Some(b) = &self.bilibili { controller = controller.with_bilibili(b.clone()); }
             Arc::new(controller)
         });
         #[cfg(windows)]
-        let artwork = match (&state.cover, &state.playback) {
+        let artwork = match (&self.cover, &self.playback) {
             (Some(cover), Some(playback)) => {
                 let coordinator =
                     SmtcArtworkCoordinator::new(cover.clone(), Arc::downgrade(playback), scheduling.clone());
-                state.smtc_artwork = Some(coordinator.clone());
+                self.smtc_artwork = Some(coordinator.clone());
                 Some(coordinator)
             }
             _ => None,
@@ -460,13 +498,13 @@ impl AppState {
             }
         }
         #[cfg(windows)]
-        let dynamic_lyrics = state.playback.as_ref().map(|playback| {
+        let dynamic_lyrics = self.playback.as_ref().map(|playback| {
             let coordinator =
                 SmtcDynamicLyricsCoordinator::new(lyrics.clone(), Arc::downgrade(playback));
-            state.smtc_dynamic_lyrics = Some(coordinator.clone());
+            self.smtc_dynamic_lyrics = Some(coordinator.clone());
             coordinator
         });
-        if let (Some(queue), Some(playback)) = (&state.queue, &state.playback) {
+        if let (Some(queue), Some(playback)) = (&self.queue, &self.playback) {
             #[cfg(windows)]
             let artwork_port = artwork
                 .as_ref()
@@ -479,7 +517,7 @@ impl AppState {
                 .map(|value| value.clone() as Arc<dyn smtc_dynamic_lyrics::SmtcDynamicLyricsPort>);
             #[cfg(not(windows))]
             let dynamic_lyrics_port = None;
-            let default_quality = state
+            let default_quality = self
                 .persistence
                 .as_ref()
                 .and_then(|persistence| persistence.load_settings().ok())
@@ -491,39 +529,28 @@ impl AppState {
                     playback.clone(),
                     artwork_port,
                     dynamic_lyrics_port,
-                    state.local_music.clone(),
+                    self.local_music.clone(),
                 )
-                .with_lyric_service(state.lyrics.clone())
-                .with_preload_cover(state.cover.clone()),
+                .with_lyric_service(self.lyrics.clone())
+                .with_preload_cover(self.cover.clone()),
             );
             session.set_default_quality(default_quality);
-            if let Some(provider) = &qq_provider {
+            if let Some(provider) = &self.provider {
                 let weak = Arc::downgrade(&session);
-                let weak_host = Arc::downgrade(provider);
-                let auth_projection = state.auth_snapshot.clone();
                 provider.set_invalidator(Arc::new(move || {
                     if let Some(session) = weak.upgrade() {
                         let intent = session.play_intent_token();
-                        let weak_host = weak_host.clone();
-                        let auth_projection = auth_projection.clone();
                         thread::spawn(move || {
                             let _ = session
                                 .invalidate_provider_at(multi_provider::ProviderId::Qqmusic, intent);
                             session.clear_shuffle_likes();
-                            let account = weak_host.upgrade().and_then(|h| h.account());
-                            *auth_projection
-                                .write()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) = account
-                                .map(|a| AuthSnapshot::authenticated(Some(a)))
-                                .unwrap_or_else(AuthSnapshot::signed_out);
                         });
                     }
                 }));
             }
             PlaybackSession::start_auto_advance_worker(&session);
-            state.playback_session = Some(session);
+            self.playback_session = Some(session);
         }
-        state
     }
 }
 
@@ -558,11 +585,15 @@ fn spawn_auth_event_bridge(
         .spawn(move || {
             while !thread_stop.load(Ordering::Acquire) {
                 match events.recv_timeout(Duration::from_millis(100)) {
-                    Ok(tagged) if tagged.event.name == AUTH_QR_PROVIDER_EVENT => {
-                        let event=tagged.event;
+                    Ok(multi_provider::qq::QqEvent::StatusChanged) => {
+                        let snapshot = provider.auth_snapshot();
+                        *auth_snapshot.write().unwrap_or_else(std::sync::PoisonError::into_inner) = snapshot;
+                        let _ = app.emit_to("main", "qq_auth_changed", ());
+                    }
+                    Ok(multi_provider::qq::QqEvent::Child { generation, event }) if event.name == AUTH_QR_PROVIDER_EVENT => {
                         let session=event.payload.get("sessionId").and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
-                        if !provider.accepts(tagged.generation,&session) {continue;}
-                        let public_event = match auth.apply_qr_event_at(Some(tagged.generation),event.payload) {
+                        if !provider.accepts(generation,&session) {continue;}
+                        let public_event = match auth.apply_qr_event_at(Some(generation),event.payload) {
                             Ok(event) => event,
                             Err(error) => auth_qr_event_error(error),
                         };
@@ -582,14 +613,14 @@ fn spawn_auth_event_bridge(
                             );
                         }
                         if let AuthQrEvent::Authenticated { account, .. } = &public_event {
-                            if !provider.accepts(tagged.generation,&session) {continue;}
+                            if !provider.accepts(generation,&session) {continue;}
                             *auth_snapshot
                                 .write()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
                                 AuthSnapshot::authenticated(Some(account.clone()));
                         }
                         if let AuthQrEvent::Expired{session_id}|AuthQrEvent::Rejected{session_id}|AuthQrEvent::Error{session_id,..}=&public_event {
-                            provider.cancel(tagged.generation,session_id);
+                            provider.cancel(generation,session_id);
                         }
                         if app.emit(AUTH_QR_RENDERER_EVENT, &public_event).is_err() {
                             file_logging::event("auth_qr_event_emit_failed");
@@ -1275,6 +1306,11 @@ pub fn run() {
             commands::updates::updates_control,
             commands::settings::settings_set_preferred_quality,
             commands::settings::settings_set_live_spectrum_enabled,
+            commands::settings::system_fonts_list,
+            commands::settings::custom_fonts_list,
+            commands::settings::custom_fonts_import,
+            commands::settings::custom_font_bytes,
+            commands::settings::custom_font_delete,
             commands::settings::spectrum_set_stage_active,
             commands::playback::playback_change_quality,
             commands::playback::playback_session_snapshot,
@@ -1290,6 +1326,10 @@ pub fn run() {
             if matches!(event, tauri::RunEvent::Exit) {
                 #[cfg(windows)]
                 game_scheduling::shutdown();
+                #[cfg(windows)]
+                if let Some(state) = _app.try_state::<AppState>() {
+                    if let Some(media) = &state.media { media.cache.checkpoint(); }
+                }
                 file_logging::event("app_exit");
             }
             #[cfg(windows)]

@@ -352,7 +352,7 @@ impl LocalMusicService {
         for path in paths {
             match self.import_one(&root, path) {
                 Ok(ImportOutcome::Imported(track)) => result.imported.push(track),
-                Ok(ImportOutcome::Existing) => result.existing_count += 1,
+                Ok(ImportOutcome::Existing(_)) => result.existing_count += 1,
                 Err(error) => result.failures.push(LocalMusicImportFailure {
                     file_name: safe_file_name(path),
                     code: error.code(),
@@ -599,7 +599,7 @@ impl LocalMusicService {
                 return Err(LocalMusicError::StorageConflict);
             }
             let _ = remove_part_files(root, &id);
-            return Ok(ImportOutcome::Existing);
+            return Ok(ImportOutcome::Existing(id));
         }
         let has_title = inspected.title.is_some();
         let title = inspected.title.or_else(|| {
@@ -641,7 +641,15 @@ impl LocalMusicService {
         id: &LocalTrackId,
         stem: Option<&str>,
     ) -> Result<LocalMusicTrack, LocalMusicError> {
-        let inspected = inspect_audio(path, id.format)?;
+        Self::track_from_inspection(root, id, stem, inspect_audio(path, id.format)?)
+    }
+
+    fn track_from_inspection(
+        root: &Path,
+        id: &LocalTrackId,
+        stem: Option<&str>,
+        inspected: InspectedAudio,
+    ) -> Result<LocalMusicTrack, LocalMusicError> {
         let title = inspected
             .title
             .or_else(|| read_sidecar(&root.join(id.sidecar_filename())).ok())
@@ -734,7 +742,7 @@ fn current_exe_local_music_root() -> Result<PathBuf, LocalMusicError> {
 
 enum ImportOutcome {
     Imported(LocalMusicTrack),
-    Existing,
+    Existing(LocalTrackId),
 }
 
 struct InspectedAudio {

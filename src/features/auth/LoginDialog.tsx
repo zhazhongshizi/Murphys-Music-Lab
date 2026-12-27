@@ -8,6 +8,7 @@ import {
   authQrCancel,
   authQrPoll,
   authQrStart,
+  authRecover,
   authStatus,
   listenAuthQrEvents,
 } from "../../backend/authAdapter";
@@ -52,6 +53,7 @@ interface AuthClient {
   cancel: typeof authQrCancel;
   logout: typeof authLogout;
   status?: typeof authStatus;
+  recover?: typeof authRecover;
   subscribe?: typeof listenAuthQrEvents;
 }
 
@@ -61,6 +63,7 @@ const DEFAULT_CLIENT: AuthClient = {
   cancel: authQrCancel,
   logout: authLogout,
   status: authStatus,
+  recover: authRecover,
   subscribe: listenAuthQrEvents,
 };
 
@@ -85,6 +88,7 @@ export function LoginDialog({
       : { kind: "choose" }
   ));
   const dialogRef = useRef<HTMLElement>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const sessionRef = useRef<string | null>(null);
   const imageUrlRef = useRef<string | null>(null);
   const generationRef = useRef(0);
@@ -93,6 +97,16 @@ export function LoginDialog({
   const unlistenRef = useRef<(() => void) | null>(null);
   const eventProcessorRef = useRef<((event: AuthQrEvent) => void) | null>(null);
   const pendingEventsRef = useRef<AuthQrEvent[]>([]);
+
+  useEffect(() => {
+    // A background reconnect can complete while the account dialog stays open.
+    setScreen(current => {
+      if (current.kind !== "choose" && current.kind !== "success") return current;
+      return auth.state === "authenticated"
+        ? { kind: "success", account: auth.account }
+        : { kind: "choose" };
+    });
+  }, [auth]);
 
   function revokeImage() {
     if (imageUrlRef.current) URL.revokeObjectURL(imageUrlRef.current);
@@ -306,7 +320,22 @@ export function LoginDialog({
     }
   }
 
+  async function reconnect() {
+    if (!client.recover || reconnecting) return;
+    const generation = generationRef.current;
+    setReconnecting(true);
+    try {
+      const snapshot = await client.recover();
+      if (generationRef.current === generation) onAuthChange(snapshot);
+    } catch {
+      // Keep the offline controls available while the host backs off.
+    } finally {
+      if (generationRef.current === generation) setReconnecting(false);
+    }
+  }
+
   async function logout() {
+    generationRef.current += 1;
     setScreen({
       kind: "loading",
       method: auth.state === "authenticated" ? auth.account?.loginMethod ?? "qq" : "qq",
@@ -344,7 +373,18 @@ export function LoginDialog({
         </header>
         {accountNavigation}
 
-        {screen.kind === "choose" ? (
+        {screen.kind === "choose" && auth.state === "unavailable" ? (
+          <div className="login-dialog__result" role="status">
+            <h3>QQ 音乐暂时无法连接</h3>
+            <p>请检查网络。连接恢复后，播放器会尝试使用已保存的登录信息。</p>
+            <div>
+              <button className="text-button text-button--primary" disabled={reconnecting} onClick={() => void reconnect()} type="button">
+                {reconnecting ? "正在重连…" : "重试连接"}
+              </button>
+              <button className="text-button" onClick={() => void logout()} type="button">退出登录</button>
+            </div>
+          </div>
+        ) : screen.kind === "choose" ? (
           <div className="login-dialog__choose">
             <p>二维码只存在于本次登录会话；完整凭据仅保存到 Windows 凭据管理器。</p>
             <div className="login-dialog__methods">

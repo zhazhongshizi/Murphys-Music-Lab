@@ -15,6 +15,29 @@ const constants = JSON.parse(readFileSync(new URL('../../../../contracts/protoco
 const ajv = new Ajv({ strict: false }); ajv.addSchema(schema);
 async function restored(options) { const f = fixture(options); await f.provider.handle('auth.credential.restore', { credential: f.credential }); return f; }
 const fault = code => e => e.code === code && e.message === code;
+test('fresh playback authorization leaves consecutive part browsing intact', async () => {
+  const f = await restored();
+  const read = page => f.provider.handle('video.parts', { bvid: BVID, page, pageSize: 1 });
+  const first = await read(1);
+  await f.provider.handle('playback.resolve', { track: first.items[0].ref });
+  assert.equal((await read(2)).items[0].ref.cid, '124');
+  assert.equal(f.calls.filter(c => c.path === '/x/player/pagelist').length, 2);
+  assert.equal(f.calls.filter(c => c.path === '/x/player/wbi/playurl').length, 1);
+});
+test('only consecutive part pages reuse a validated list until refresh or expiry', async () => {
+  let now = 1000;
+  const f = await restored({ now: () => now });
+  const read = page => f.provider.handle('video.parts', { bvid: BVID, page, pageSize: 1 });
+  const count = () => f.calls.filter(c => c.path === '/x/player/pagelist').length;
+  await read(1);
+  assert.equal((await read(2)).items[0].ref.cid, '124');
+  assert.equal(count(), 1);
+  await read(1);
+  await read(1);
+  now += 16000;
+  await read(2);
+  assert.equal(count(), 4);
+});
 test('queue title uses the video title only for a single-part video, even when requesting one row', async () => {
   for (const pages of [view.pages.slice(0, 1), view.pages]) {
     const f = await restored({ hook: u => u.pathname === '/x/player/pagelist' ? response(pages) : undefined });

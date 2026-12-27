@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -86,12 +86,16 @@ pub trait CoverTransport: Send + Sync {
         if !allowed() { return Err(CoverError::CoverUnavailable); }
         self.fetch(url)
     }
+    fn fetch_preload(&self, url: &Url, allowed: &dyn Fn() -> bool) -> Result<CoverResponse, CoverError> {
+        self.fetch_while(url, allowed)
+    }
 }
 
 struct ReqwestCoverTransport {
     client: Client,
     budget: Arc<MediaBudget>,
     active: Mutex<()>,
+    preload: Mutex<()>,
 }
 
 impl ReqwestCoverTransport {
@@ -100,7 +104,7 @@ impl ReqwestCoverTransport {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(65))
             .build()
-            .map(|client| Self { client, budget, active: Mutex::new(()) })
+            .map(|client| Self { client, budget, active: Mutex::new(()), preload: Mutex::new(()) })
             .map_err(|_| CoverError::NetworkUnavailable)
     }
 }
@@ -111,7 +115,19 @@ impl CoverTransport for ReqwestCoverTransport {
     }
 
     fn fetch_while(&self, url: &Url, allowed: &dyn Fn() -> bool) -> Result<CoverResponse, CoverError> {
-        let _active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.download(url, allowed, &self.active)
+    }
+
+    fn fetch_preload(&self, url: &Url, allowed: &dyn Fn() -> bool) -> Result<CoverResponse, CoverError> {
+        // Preserve single-transfer pacing when the shared game budget is active.
+        let lane = if self.budget.is_limited() { &self.active } else { &self.preload };
+        self.download(url, allowed, lane)
+    }
+}
+
+impl ReqwestCoverTransport {
+    fn download(&self, url: &Url, allowed: &dyn Fn() -> bool, lane: &Mutex<()>) -> Result<CoverResponse, CoverError> {
+        let _active = lane.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.budget.reserve_blocking(BURST, allowed) { return Err(CoverError::CoverUnavailable); }
         let mut response = self
             .client
@@ -172,8 +188,9 @@ type BilibiliCoverLookup = dyn Fn(&str, bool) -> Result<String, CoverError> + Se
 type CoverFlight = (Mutex<Option<Result<CoverPayload, CoverError>>>, Condvar);
 
 pub struct CoverService {
-    playlist_urls: Mutex<BTreeMap<String, String>>,
+    playlist_urls: Mutex<hashlink::LinkedHashMap<String, String>>,
     cache_root: PathBuf,
+    files: Mutex<Option<HashMap<PathBuf, (u64, SystemTime)>>>,
     resolver: Arc<dyn DnsResolver>,
     transport: Arc<dyn CoverTransport>,
     bilibili_lookup: Mutex<Option<Arc<BilibiliCoverLookup>>>,
@@ -201,8 +218,9 @@ impl CoverService {
             return Err(CoverError::CacheUnavailable);
         }
         Ok(Self {
-            playlist_urls: Mutex::new(BTreeMap::new()),
+            playlist_urls: Mutex::new(hashlink::LinkedHashMap::new()),
             cache_root,
+            files: Mutex::default(),
             resolver,
             transport,
             bilibili_lookup: Mutex::new(None),
@@ -220,16 +238,16 @@ impl CoverService {
 
     fn get_with_policy(&self, raw_key: &str, allowed: &dyn Fn() -> bool, speculative: bool) -> Result<CoverPayload, CoverError> {
         if let Some(bvid) = raw_key.strip_prefix("bili_") {
-            return self.get_bilibili_while(raw_key, allowed, || {
+            return self.get_bilibili_while(raw_key, allowed, speculative, || {
                 let lookup = self.bilibili_lookup.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone().ok_or(CoverError::CoverUnavailable)?;
                 lookup(bvid, speculative)
             });
         }
         if raw_key.starts_with("ne_") {
-            return self.get_with_source(CoverKind::Netease, raw_key, allowed, || self.trusted_url(CoverKind::Netease, raw_key));
+            return self.get_with_source(CoverKind::Netease, raw_key, allowed, speculative, || self.trusted_url(CoverKind::Netease, raw_key));
         }
-        self.get_with_source(CoverKind::Album, raw_key, allowed, || self.trusted_url(CoverKind::Album, raw_key))
+        self.get_with_source(CoverKind::Album, raw_key, allowed, speculative, || self.trusted_url(CoverKind::Album, raw_key))
     }
 
     pub(crate) fn set_bilibili_lookup(&self, lookup: impl Fn(&str, bool) -> Result<String, CoverError> + Send + Sync + 'static) {
@@ -255,7 +273,7 @@ impl CoverService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if urls.len() >= 2048 && !urls.contains_key(&key) {
-            urls.pop_first();
+            urls.pop_front();
         }
         urls.insert(key.clone(), url.to_owned());
         Some(key)
@@ -271,7 +289,7 @@ impl CoverService {
         let key = format!("ne_{:x}", Sha256::digest(url.as_bytes()));
         let mut urls = self.playlist_urls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if urls.len() >= 2048 && !urls.contains_key(&key) {
-            urls.pop_first();
+            urls.pop_front();
         }
         urls.insert(key.clone(), url.to_owned());
         Some(key)
@@ -283,11 +301,11 @@ impl CoverService {
 
     #[cfg(test)]
     fn get_bilibili(&self, raw_key: &str, resolve: impl FnOnce() -> Result<String, CoverError>) -> Result<CoverPayload, CoverError> {
-        self.get_bilibili_while(raw_key, &|| true, resolve)
+        self.get_bilibili_while(raw_key, &|| true, false, resolve)
     }
 
-    fn get_bilibili_while(&self, raw_key: &str, allowed: &dyn Fn() -> bool, resolve: impl FnOnce() -> Result<String, CoverError>) -> Result<CoverPayload, CoverError> {
-        self.get_with_source(CoverKind::Bilibili, raw_key, allowed, || {
+    fn get_bilibili_while(&self, raw_key: &str, allowed: &dyn Fn() -> bool, speculative: bool, resolve: impl FnOnce() -> Result<String, CoverError>) -> Result<CoverPayload, CoverError> {
+        self.get_with_source(CoverKind::Bilibili, raw_key, allowed, speculative, || {
             let value = resolve()?;
             let url = Url::parse(&value).map_err(|_| CoverError::UnsafeUrl)?;
             if !matches!(url.host_str(), Some("i0.hdslb.com" | "i1.hdslb.com" | "i2.hdslb.com")) {
@@ -298,10 +316,10 @@ impl CoverService {
     }
 
     fn get_with_kind(&self, kind: CoverKind, raw_key: &str) -> Result<CoverPayload, CoverError> {
-        self.get_with_source(kind, raw_key, &|| true, || self.trusted_url(kind, raw_key))
+        self.get_with_source(kind, raw_key, &|| true, false, || self.trusted_url(kind, raw_key))
     }
 
-    fn get_with_source(&self, kind: CoverKind, raw_key: &str, allowed: &dyn Fn() -> bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
+    fn get_with_source(&self, kind: CoverKind, raw_key: &str, allowed: &dyn Fn() -> bool, speculative: bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
         let key = validate_cache_key(raw_key)?;
         let (flight, owner) = {
             let mut pending = self.pending.lock().unwrap();
@@ -319,17 +337,21 @@ impl CoverService {
             let result = flight.0.lock().unwrap();
             return flight.1.wait_while(result, |result| result.is_none()).unwrap().as_ref().unwrap().clone();
         }
-        let result = self.lookup(kind, key, &|| allowed() || Arc::strong_count(&flight) > 1, source);
+        let result = self.lookup(kind, key, &|| allowed() || Arc::strong_count(&flight) > 1, speculative, source);
         *flight.0.lock().unwrap() = Some(result.clone());
         flight.1.notify_all();
         result
     }
 
-    fn lookup(&self, kind: CoverKind, key: &str, allowed: &dyn Fn() -> bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
+    fn lookup(&self, kind: CoverKind, key: &str, allowed: &dyn Fn() -> bool, speculative: bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
         let cache_path = self.cache_path(kind, key);
         if cache_path.is_file() {
             match read_cached(&cache_path) {
                 Ok(payload) => {
+                    let now = SystemTime::now();
+                    if let Some(index) = self.files.lock().unwrap().as_mut() {
+                        index.insert(cache_path.clone(), (payload.bytes.len() as u64, now));
+                    }
                     touch(&cache_path);
                     return Ok(payload);
                 }
@@ -343,10 +365,15 @@ impl CoverService {
         if !allowed() { return Err(CoverError::CoverUnavailable); }
         let mut target = source()?;
         for redirect_count in 0..=MAX_REDIRECTS {
-            let response = self.transport.fetch_while(target.expose_to_trusted_backend(), allowed)?;
+            let url = target.expose_to_trusted_backend();
+            let response = if speculative {
+                self.transport.fetch_preload(url, allowed)?
+            } else {
+                self.transport.fetch_while(url, allowed)?
+            };
             if (200..300).contains(&response.status) {
                 let payload = validate_image(response.content_type.as_deref(), response.body)?;
-                if allowed() && self.write_cached(kind, key, &payload).is_ok() { self.prune_cache(); }
+                if allowed() { let _ = self.write_cached(kind, key, &payload); }
                 return Ok(payload);
             }
             if (300..400).contains(&response.status) {
@@ -375,6 +402,8 @@ impl CoverService {
     }
 
     pub fn clear(&self) -> Result<(), CoverError> {
+        let mut files = self.files.lock().unwrap();
+        *files = None;
         let entries = match fs::read_dir(&self.cache_root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -397,8 +426,8 @@ impl CoverService {
             self.playlist_urls
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(key)
-                .cloned()
+                .to_back(key)
+                .map(|url| url.clone())
                 .ok_or(CoverError::CoverUnavailable)?
         } else {
             format!("{}{key}.jpg", kind.url_prefix())
@@ -443,11 +472,30 @@ impl CoverService {
                 .map_err(|_| CoverError::CacheUnavailable)?;
             file.write_all(&payload.bytes)
                 .map_err(|_| CoverError::CacheUnavailable)?;
-            file.sync_all().map_err(|_| CoverError::CacheUnavailable)?;
+            drop(file);
+            let mut files = self.files.lock().unwrap();
             if destination.exists() {
                 fs::remove_file(&destination).map_err(|_| CoverError::CacheUnavailable)?;
             }
-            fs::rename(&temporary, &destination).map_err(|_| CoverError::CacheUnavailable)
+            fs::rename(&temporary, &destination).map_err(|_| CoverError::CacheUnavailable)?;
+            if files.is_none() {
+                *files = self.scan_files();
+            }
+            if let Some(index) = files.as_mut() {
+                index.insert(destination, (payload.bytes.len() as u64, SystemTime::now()));
+                let mut total = index.values().map(|v| v.0).sum::<u64>();
+                while total > MAX_CACHE_BYTES || index.len() > MAX_CACHE_FILES {
+                    let Some((path, &(size, _))) = index.iter().min_by_key(|(_, v)| v.1) else { break };
+                    let path = path.clone();
+                    if fs::remove_file(&path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) {
+                        *files = None;
+                        break;
+                    }
+                    index.remove(&path);
+                    total -= size;
+                }
+            }
+            Ok(())
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
@@ -455,38 +503,18 @@ impl CoverService {
         result
     }
 
-    fn prune_cache(&self) {
-        let Ok(entries) = fs::read_dir(&self.cache_root) else {
-            return;
-        };
-        let mut files = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let path = entry.path();
-                if !path.is_file()
-                    || path.extension().and_then(|value| value.to_str()) != Some(CACHE_EXTENSION)
-                {
-                    return None;
-                }
-                let metadata = entry.metadata().ok()?;
-                Some((
-                    path,
-                    metadata.len(),
-                    metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                ))
-            })
-            .collect::<Vec<_>>();
-        let mut total = files.iter().map(|(_, size, _)| *size).sum::<u64>();
-        files.sort_by_key(|(_, _, modified)| *modified);
-        while total > MAX_CACHE_BYTES || files.len() > MAX_CACHE_FILES {
-            let Some((path, size, _)) = files.first().cloned() else {
-                break;
-            };
-            files.remove(0);
-            if fs::remove_file(path).is_ok() {
-                total = total.saturating_sub(size);
+    fn scan_files(&self) -> Option<HashMap<PathBuf, (u64, SystemTime)>> {
+        let entries = fs::read_dir(&self.cache_root).ok()?;
+        let mut index = HashMap::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|v| v.to_str()) != Some(CACHE_EXTENSION) { continue; }
+            let Ok(metadata) = entry.metadata() else { continue };
+            if metadata.is_file() {
+                index.insert(path, (metadata.len(), metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
             }
         }
+        Some(index)
     }
 }
 
@@ -540,6 +568,10 @@ fn validate_image(content_type: Option<&str>, bytes: Vec<u8>) -> Result<CoverPay
 }
 
 fn touch(path: &Path) {
+    if fs::metadata(path).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(60)) {
+        return;
+    }
     if let Ok(file) = OpenOptions::new().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -614,13 +646,33 @@ mod tests {
             CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone())
                 .expect("service");
         let first = service.get("album-mid-1").expect("first cover");
+        let path = service.cache_path(CoverKind::Album, "album-mid-1");
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
         let second = service.get("album-mid-1").expect("cached cover");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
         assert_eq!(first, second);
         assert_eq!(transport.calls.lock().expect("calls").len(), 1);
         assert!(fs::read_dir(&root).expect("cache entries").count() >= 1);
         assert_eq!(service.get("bad/key"), Err(CoverError::InvalidKey));
         service.clear().expect("clear cache");
         assert_eq!(fs::read_dir(&root).expect("cache entries").count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cache_index_tracks_insertions_eviction_and_clear() {
+        let root = root("index");
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver),
+            Arc::new(FakeTransport::new(vec![]))).unwrap();
+        let payload = validate_image(None, jpeg_response().body).unwrap();
+        for i in 0..=MAX_CACHE_FILES {
+            service.write_cached(CoverKind::Album, &format!("a{i}"), &payload).unwrap();
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), MAX_CACHE_FILES);
+        assert_eq!(service.files.lock().unwrap().as_ref().unwrap().len(), MAX_CACHE_FILES);
+        service.clear().unwrap();
+        assert!(service.files.lock().unwrap().is_none());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -695,6 +747,24 @@ mod tests {
         assert!(service.register_netease("https://evil.example/a.jpg").is_none());
         assert!(service.register_netease("http://p1.music.126.net/a.jpg").is_none());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recent_netease_urls_survive_a_full_playlist_map() {
+        let path = root("recent-urls");
+        let service = CoverService::with_parts(path.clone(), Arc::new(PublicResolver),
+            Arc::new(FakeTransport::new(vec![jpeg_response(); 100]))).unwrap();
+        let first = service.register_playlist("https://qpic.y.qq.com/first").unwrap();
+        for i in 0..2047 {
+            service.register_playlist(&format!("https://qpic.y.qq.com/{i}")).unwrap();
+        }
+        service.trusted_url(CoverKind::Playlist, &first).unwrap();
+        let keys: Vec<_> = (0..100).map(|i| service.register_netease(
+            &format!("https://p1.music.126.net/test/{i}.jpg")).unwrap()).collect();
+        for key in keys { service.get(&key).unwrap(); }
+        assert!(service.playlist_urls.lock().unwrap().contains_key(&first));
+        assert_eq!(service.playlist_urls.lock().unwrap().len(), 2048);
+        let _ = fs::remove_dir_all(path);
     }
 
     #[test]

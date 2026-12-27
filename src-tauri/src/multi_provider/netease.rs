@@ -3,12 +3,14 @@ use super::{client::Registration, identity, protocol::Error, registry::ProviderR
 use crate::provider::ProviderLaunch;
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
-use sha2::{Digest, Sha256};
 
 pub const METHODS: &[&str] = &["system.handshake","system.ping","auth.qr.start","auth.qr.poll","auth.qr.cancel","auth.credential.restore","auth.credential.check","auth.logout","search.songs","search.playlists","song.detail","library.containers","library.tracks","library.likes","lyrics.get","playback.resolve","library.likeIds","library.container","library.verify","library.setLiked","library.setSubscribed","library.addItems","library.removeItems"];
 pub fn registration(root: &Path, node: &Path) -> Result<Registration, Error> {
-    let bytes=std::fs::read(node).map_err(|_| Error::Unavailable)?;
-    if format!("{:x}",Sha256::digest(bytes)) != "1c331340fa6cac5e4294725959070a143fa0507195a78ad77eed7943f719aac9" { return Err(Error::Unavailable); }
+    registration_with_node(root, &super::VerifiedNode::verify(node)?)
+}
+
+pub(crate) fn registration_with_node(root: &Path, runtime: &super::VerifiedNode<'_>) -> Result<Registration, Error> {
+    let node = runtime.0;
     let main=root.join("providers/node/netease/main.mjs");
     if !main.is_file() || !root.join("providers/node/netease/node_modules/ajv/package.json").is_file() {return Err(Error::Unavailable);}
     let profile=ProviderCapabilities::netease();

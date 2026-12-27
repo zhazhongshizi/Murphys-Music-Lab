@@ -15,6 +15,13 @@ export default defineConfig({
     exclude: ["output/**", "**/node_modules/**", "dist/**", "src-tauri/**", "providers/**"],
     setupFiles: ["./src/test/setup.ts"],
     css: true,
+    server: {
+      deps: {
+        // @material/material-color-utilities@0.4.0 ships an extensionless relative import
+        // (`./dynamic_color`) in color_spec_2025.js; inline it through Vite's resolver in Vitest.
+        inline: ["@material/material-color-utilities"],
+      },
+    },
     reporters: process.env.MUSIC_LAB_VITEST_JSON
       ? ["default", ["json", { outputFile: process.env.MUSIC_LAB_VITEST_JSON }]]
       : undefined,

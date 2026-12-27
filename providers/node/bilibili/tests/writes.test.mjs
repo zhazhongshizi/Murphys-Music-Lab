@@ -54,7 +54,7 @@ test('multi-video partial outcome stops, never replays preceding items; duplicat
   assert.equal(result.status,'verificationPending');assert.equal(s.posts.length,2);assert.notEqual(s.posts[0].body.rid,s.posts[1].body.rid);
 });
 test('queued write cannot cross a logout epoch',async()=>{
-  const {provider:p,state:s}=setup();let release;p.tail=new Promise(r=>release=r);
+  const {provider:p,state:s}=setup();let release;const gate=new Promise(r=>release=r);void p.scheduler.enqueue('auth.check', false, () => gate);
   const w=p.handle('library.addItems',params),out=p.handle('auth.logout',{});release();await assert.rejects(w,e=>e.code==='cancelled');await out;assert.equal(s.posts.length,0);
 });
 test('complete resource ids checks a target beyond the first content page',async()=>{

@@ -70,7 +70,7 @@
 
 ## 下载安装
 
-1. 从 [GitHub Releases](https://github.com/zhazhongshizi/Murphys-Music-Lab/releases/latest) 下载 Windows x64 portable ZIP。当前源码版本为 2.3.2，线上发行版本以官方页面为准。
+1. 从 [GitHub Releases](https://github.com/zhazhongshizi/Murphys-Music-Lab/releases/latest) 下载 Windows x64 portable ZIP。当前源码版本为 3.0.0，线上发行版本以官方页面为准。
 2. **完整解压**到一个可写目录，保留 EXE 旁的 `provider`、`node`、`providers`、`contracts`、`licenses` 及资源清单。
 3. 新构建的 portable 包使用 `Murphys-Music-Lab` 名称前缀，运行包内的 `Music-Lab.exe`；历史发行包的启动文件仍为 `qqmusic-gui.exe`。现有数据目录沿用原标识。多来源构建包含 Python Provider、固定 Node 24.22.2 和全部运行依赖，无需另装 Python、Node.js 或 Rust。
 4. 若系统缺少 WebView2，安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 后再启动。
@@ -81,7 +81,7 @@
 
 在普通模式的「设置 → 版本与更新」，或莱茵模式的「设置 → 账号与界面 → 版本与更新」中检查官方 GitHub 稳定版。启动后台检查默认关闭；开启后延迟检查，不中断播放，也不自动安装。日志按文本显示，链接只打开本项目的官方发行页。该页面同时列出当前数据位置；主数据库需要升级时先确认并创建一致快照，失败时回滚，较新数据库不会由旧程序写入。
 
-从使用 schema 12 的 Music Lab 2.3.1 升级到 2.3.2 时，首次启动确认后会将 `state.sqlite3` 迁移至 schema 13。程序先在应用数据目录的 `migration-backups/` 创建 `state-schema-12-before-13-<编号>.sqlite3`，再执行迁移。
+从使用 schema 12 的 Music Lab 2.3.1 升级到 3.0.0 时，首次启动确认后会将 `state.sqlite3` 迁移至 schema 13。程序先在应用数据目录的 `migration-backups/` 创建 `state-schema-12-before-13-<编号>.sqlite3`，再执行迁移。
 
 回退到使用 schema 12 的旧版时，先完全退出播放器。把当前 `state.sqlite3` 和存在的 `state.sqlite3-wal`、`state.sqlite3-shm` 一起移到安全位置，再把上述升级前快照**复制**到原应用数据目录，命名为 `state.sqlite3`，然后启动旧版。恢复后，队列、历史等主库数据回到快照时点，升级后的改动仍保存在另存的 schema 13 数据中。[完整升级说明](UPGRADE.md)
 

@@ -168,7 +168,11 @@ async def test_catalog_uses_real_sdk_descriptors_and_raw_results(
     source = QQMusicCatalogSource(sdk_session)
     result = await source.fetch(method, _validate_params(method, params))
     assert result == {"sentinel": "raw-result"}
-    assert len(captured) == 1
+    if method == "lyrics.get":
+        # The synthetic reply has no lyric body, so the SDK retries once without QRC.
+        assert [request.param["qrc"] for request in captured] == [1, 0]
+    else:
+        assert len(captured) == 1
     if method == "search.songs":
         assert captured[0].param["page_num"] == 2
         assert captured[0].param["num_per_page"] == 3

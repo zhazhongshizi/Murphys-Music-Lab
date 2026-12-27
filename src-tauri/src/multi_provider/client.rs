@@ -217,6 +217,23 @@ struct Entry {
     deadline: Instant,
     reply: Sender<Result<Value, Error>>,
 }
+impl Entry {
+    fn abandon(self, id: &str, reason: Error, abandoned: &mut crate::provider::HostIds) -> Result<(), Error> {
+        let is_write = self.frame["method"].as_str().is_some_and(|method| {
+            method.starts_with("library.")
+                && protocol::constants()["methods"][method]["semantics"] == "neverReplay"
+        });
+        let _ = self.reply.send(Err(reason));
+        // A queued write cannot be recalled. Retire its process before another
+        // session can start. For reads accept exactly one late response.
+        if is_write {
+            return Err(reason);
+        }
+        abandoned.insert(id);
+        Ok(())
+    }
+}
+
 pub struct Pending {
     id: String,
     tx: Sender<Message>,
@@ -341,8 +358,9 @@ impl Client {
         let provider = reg.provider;
         let worker = thread::spawn(move || {
             let mut pending: HashMap<String, Entry> = HashMap::new();
-            let mut retired = HashSet::from(["handshake-0".to_string()]);
-            let mut abandoned = HashSet::new();
+            // Host IDs come from a checked monotonic counter. Anything outside
+            // pending and abandoned (including a duplicate reply) is rejected.
+            let mut abandoned = crate::provider::HostIds::default();
             let outcome = (|| -> Result<(), Error> {
                 loop {
                     if !live.load(Ordering::Acquire) {
@@ -356,26 +374,19 @@ impl Client {
                         .collect();
                     for id in expired {
                         if let Some(e) = pending.remove(&id) {
-                            let is_write=e.frame["method"].as_str().is_some_and(|m| m.starts_with("library.") && protocol::constants()["methods"][m]["semantics"]=="neverReplay");
-                            abandoned.insert(id);
-                            let _ = e.reply.send(Err(Error::Timeout));
-                            // A queued request cannot be recalled from Node's
-                            // scheduler. Retire the process on a write timeout;
-                            // never let it send later in a recovered session.
-                            if is_write { return Err(Error::Timeout); }
+                            e.abandon(&id, Error::Timeout, &mut abandoned)?;
                         }
                     }
-                    match rx.recv_timeout(Duration::from_millis(10)) {
+                    let deadline = pending.values().map(|entry| entry.deadline).min();
+                    match crate::provider::receive_until(&rx, deadline) {
                         Ok(Message::Submit {
                             id,
                             frame,
                             deadline,
                             reply,
                         }) => {
-                            if deadline<=Instant::now() {let _=reply.send(Err(Error::Timeout));retired.insert(id);continue;}
-                            if retired.contains(&id)
-                                || abandoned.contains(&id)
-                                || pending.contains_key(&id)
+                            if deadline<=Instant::now() {let _=reply.send(Err(Error::Timeout));continue;}
+                            if abandoned.contains(&id) || pending.contains_key(&id)
                             {
                                 return Err(Error::Frame);
                             }
@@ -393,10 +404,7 @@ impl Client {
                         }
                         Ok(Message::Cancel(id)) => {
                             if let Some(e) = pending.remove(&id) {
-                                let is_write=e.frame["method"].as_str().is_some_and(|m|m.starts_with("library.")&&protocol::constants()["methods"][m]["semantics"]=="neverReplay");
-                                abandoned.insert(id);
-                                let _ = e.reply.send(Err(Error::Cancelled));
-                                if is_write {return Err(Error::Cancelled);}
+                                e.abandon(&id, Error::Cancelled, &mut abandoned)?;
                             }
                         }
                         Ok(Message::Frame(Ok(Some(v)))) => {
@@ -416,7 +424,6 @@ impl Client {
                                 .inspect_err(|e2| {
                                     let _ = e.reply.send(Err(*e2));
                                 })?;
-                                retired.insert(id.to_owned());
                                 let _ = e.reply.send(Ok(v));
                             } else if abandoned.remove(id) {
                                 // Exactly one late response is expected for a locally cancelled/expired call.
@@ -428,7 +435,6 @@ impl Client {
                                     },
                                     &v,
                                 )?;
-                                retired.insert(id.to_owned());
                             } else {
                                 return Err(Error::Frame);
                             }

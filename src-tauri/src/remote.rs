@@ -425,28 +425,11 @@ struct TrackQuery {
     track: String,
 }
 
-fn display_track_id(snapshot: &crate::playback_session::PlaybackSessionSnapshot) -> Option<&str> {
-    snapshot
-        .player
-        .current_track
-        .as_ref()
-        .map(|t| t.id.as_str())
-        .or_else(|| {
-            snapshot
-                .queue
-                .selected_index
-                .and_then(|index| snapshot.queue.items.get(index))
-                .map(|t| t.id.as_str())
-        })
-}
 async fn lyrics(
     State(state): State<Arc<RemoteState>>,
     Query(query): Query<TrackQuery>,
 ) -> Response {
-    let snapshot = state.session.snapshot();
-    if snapshot.player.generation != query.generation
-        || display_track_id(&snapshot) != Some(query.track.as_str())
-    {
+    if state.session.remote_track(query.generation, &query.track, true).is_err() {
         return error(StatusCode::CONFLICT, "歌曲已变化");
     }
     if query.track.starts_with("local_") {
@@ -476,22 +459,9 @@ async fn preview(State(state): State<Arc<RemoteState>>) -> Response {
 }
 
 async fn cover(State(state): State<Arc<RemoteState>>, Query(query): Query<TrackQuery>) -> Response {
-    let snapshot = state.session.snapshot();
-    if snapshot.player.generation != query.generation
-        || !snapshot
-            .queue
-            .items
-            .iter()
-            .any(|item| item.id == query.track)
-    {
+    let Ok(key) = state.session.remote_track(query.generation, &query.track, false) else {
         return error(StatusCode::CONFLICT, "歌曲已变化");
-    }
-    let key = snapshot
-        .queue
-        .items
-        .iter()
-        .find(|q| q.id == query.track)
-        .and_then(|q| q.cover_cache_key.clone());
+    };
     let (Some(key), Some(cover)) = (key, state.cover.clone()) else {
         return error(StatusCode::NOT_FOUND, "暂无封面");
     };
@@ -646,12 +616,12 @@ mod tests {
                 library: None,
                 queue: Some(queue.clone()),
                 auth: Arc::new(std::sync::RwLock::new(crate::AuthSnapshot::signed_out())),
-                tracks: Mutex::new(std::collections::HashMap::new()),
-                covers: Mutex::new(std::collections::HashSet::new()),
+                tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+                covers: Mutex::new(hashlink::LinkedHashSet::new()),
                 registry: None,
                 netease: None,
                 bilibili: None,
-                provider_tracks: Mutex::new(std::collections::HashMap::new()),
+                provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
                 provider_permits: default_provider_permits(),
             })),
             code: "test-only-secret".into(),
@@ -1117,12 +1087,12 @@ rl.on('line', async line => {
             queue: Some(queue_gating.clone()),
             local: None,
             auth: Arc::new(std::sync::RwLock::new(crate::AuthSnapshot::signed_out())),
-            tracks: Mutex::new(std::collections::HashMap::new()),
-            covers: Mutex::new(std::collections::HashSet::new()),
+            tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+            covers: Mutex::new(hashlink::LinkedHashSet::new()),
             registry: Some(gating_reg.clone()),
             netease: Some(gating_ne),
             bilibili: None,
-            provider_tracks: Mutex::new(std::collections::HashMap::new()),
+            provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
             provider_permits: default_provider_permits(),
         });
 
@@ -1287,12 +1257,12 @@ rl.on('line', async line => {
             queue: Some(queue_leak.clone()),
             local: None,
             auth: Arc::new(std::sync::RwLock::new(crate::AuthSnapshot::signed_out())),
-            tracks: Mutex::new(std::collections::HashMap::new()),
-            covers: Mutex::new(std::collections::HashSet::new()),
+            tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+            covers: Mutex::new(hashlink::LinkedHashSet::new()),
             registry: Some(leak_reg.clone()),
             netease: Some(leak_ne),
             bilibili: None,
-            provider_tracks: Mutex::new(std::collections::HashMap::new()),
+            provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
             provider_permits: default_provider_permits(),
         });
         let leak_err = lib_leak
@@ -1374,12 +1344,12 @@ rl.on('line', async line => {
             queue: Some(queue_slow.clone()),
             local: None,
             auth: Arc::new(std::sync::RwLock::new(crate::AuthSnapshot::signed_out())),
-            tracks: Mutex::new(std::collections::HashMap::new()),
-            covers: Mutex::new(std::collections::HashSet::new()),
+            tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+            covers: Mutex::new(hashlink::LinkedHashSet::new()),
             registry: Some(slow_reg.clone()),
             netease: Some(slow_ne),
             bilibili: None,
-            provider_tracks: Mutex::new(std::collections::HashMap::new()),
+            provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
             provider_permits: default_provider_permits(),
         });
         let lib_slow_bg = lib_slow.clone();
@@ -1489,12 +1459,12 @@ rl.on('line', async line => {
             auth: Arc::new(std::sync::RwLock::new(
                 crate::AuthSnapshot::authenticated(None),
             )),
-            tracks: Mutex::new(std::collections::HashMap::new()),
-            covers: Mutex::new(std::collections::HashSet::new()),
+            tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+            covers: Mutex::new(hashlink::LinkedHashSet::new()),
             registry: Some(reg.clone()),
             netease: Some(ne.clone()),
             bilibili: Some(bi.clone()),
-            provider_tracks: Mutex::new(std::collections::HashMap::new()),
+            provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
             provider_permits: default_provider_permits(),
         });
 
@@ -1964,12 +1934,12 @@ rl.on('line', async line => {
             library: None,
             queue: Some(queue.clone()),
             auth: Arc::new(std::sync::RwLock::new(crate::AuthSnapshot::signed_out())),
-            tracks: Mutex::new(std::collections::HashMap::new()),
-            covers: Mutex::new(std::collections::HashSet::new()),
+            tracks: Mutex::new(hashlink::LinkedHashMap::new()),
+            covers: Mutex::new(hashlink::LinkedHashSet::new()),
             registry: Some(bili.registry.clone()),
             netease: None,
             bilibili: Some(bili.clone()),
-            provider_tracks: Mutex::new(std::collections::HashMap::new()),
+            provider_tracks: Mutex::new(hashlink::LinkedHashMap::new()),
             provider_permits: default_provider_permits(),
         });
 

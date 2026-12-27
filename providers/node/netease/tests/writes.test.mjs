@@ -72,7 +72,7 @@ for(const mode of ['lost','read-failure','partial','rejected'])test(`sent ${mode
   assert.equal(r.status,['partial','rejected'].includes(mode)?'verificationPending':'applied');assert.equal(s.writes.length,1);
 });
 test('queued write is cancelled by logout before send',async()=>{
-  const {provider:p,state:s}=fixture();let release;const gate=new Promise(r=>release=r);p.tail=gate;
+  const {provider:p,state:s}=fixture();let release;const gate=new Promise(r=>release=r);void p.scheduler.enqueue('auth.check', false, () => gate);
   const write=p.handle('library.setLiked',{songId:'3',liked:true});const logout=p.handle('auth.logout',{});release();
   await assert.rejects(write,e=>e.code==='cancelled');await logout;assert.equal(s.writes.length,0);
 });

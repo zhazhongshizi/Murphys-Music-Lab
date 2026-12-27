@@ -231,6 +231,7 @@ fn request_id(request: &Value) -> Result<&str, String> {
 }
 
 fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
+    let mut held_rejection = None;
     if let Some(p) = marker {
         let n = read_counter(p).unwrap_or(0);
         write_counter(p, n + 1)?;
@@ -269,7 +270,12 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                         thread::sleep(Duration::from_millis(2));
                     }
                 }
-                if scenario == "qq-network" {
+                if scenario == "qq-network"
+                    || (scenario == "qq-timeout-offline"
+                        && read_counter(marker.unwrap()).unwrap() == 2)
+                    || (scenario == "qq-start-offline"
+                        && read_counter(marker.unwrap()).unwrap() == 1)
+                {
                     write_json(
                         &json!({"v":1,"id":request["id"],"ok":false,"error":{"code":"network_unavailable","retryable":true}}),
                     )?;
@@ -289,7 +295,14 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                     1
                 };
                 match (n > 1, scenario) {
-                    (true, "qq-business-auth-expired") => json!({"status":"expired"}),
+                    (
+                        true,
+                        "qq-business-auth-concurrent"
+                        | "qq-business-auth-expired"
+                        | "qq-business-auth-expired-invalid"
+                        | "qq-business-auth-expired-network"
+                        | "qq-business-auth-expired-other",
+                    ) => json!({"status":"expired"}),
                     (true, "qq-business-auth-invalid")
                     | (true, "qq-business-auth-network")
                     | (true, "qq-business-auth-schema") => {
@@ -314,6 +327,17 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                 let file = marker.ok_or("business marker")?.with_extension("business");
                 let n = read_counter(&file).unwrap_or(0);
                 write_counter(&file, n + 1)?;
+                if scenario == "qq-business-auth-concurrent" {
+                    if n == 0 {
+                        held_rejection = Some(request["id"].clone());
+                        continue;
+                    }
+                    if let Some(id) = held_rejection.take() {
+                        write_json(
+                            &json!({"v":1,"id":id,"ok":false,"error":{"code":"authentication_required","retryable":false}}),
+                        )?;
+                    }
+                }
                 write_json(
                     &json!({"v":1,"id":request["id"],"ok":false,"error":{"code":"authentication_required","retryable":false}}),
                 )?;
@@ -328,7 +352,10 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                 let code = match scenario {
                     "qq-refresh-network" => Some("network_unavailable"),
                     "qq-refresh-rate" => Some("rate_limited"),
-                    "qq-refresh-invalid" => Some("credential_invalid"),
+                    "qq-refresh-invalid" | "qq-business-auth-expired-invalid" => {
+                        Some("credential_invalid")
+                    }
+                    "qq-business-auth-expired-network" => Some("auth_network_unavailable"),
                     "qq-refresh-required" => Some("authentication_required"),
                     _ => None,
                 };
@@ -347,7 +374,12 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                     )?;
                     continue;
                 }
-                json!({"status":"authenticated","credential":{"musicid":123,"login_type":2,"musickey":"SYNTHETIC_TEST_ONLY"}})
+                let id = if scenario == "qq-business-auth-expired-other" {
+                    456
+                } else {
+                    123
+                };
+                json!({"status":"authenticated","credential":{"musicid":id,"login_type":2,"musickey":"REFRESHED_SYNTHETIC_TEST_ONLY"}})
             }
             "auth.logout" => json!({"status":"signed_out"}),
             "system.ping" => json!({"pong":true}),
@@ -359,6 +391,9 @@ fn run_qq(scenario: &str, marker: Option<&PathBuf>) -> Result<(), String> {
                 }
                 if scenario == "qq-crash" {
                     process::exit(7);
+                }
+                if scenario == "qq-timeout-offline" && read_counter(marker.unwrap()).unwrap() == 1 {
+                    thread::sleep(Duration::from_secs(5));
                 }
                 json!({"items":[{"id":"SyntheticQQMID","title":"Synthetic QQ","subtitle":"","artists":[{"id":"FixtureArtist","name":"Fixture"}],"album":{"id":"FixtureAlbum","title":"Fixture album","publishDate":""},"durationMs":1000,"qualityCandidates":[{"quality":"flac","available":false,"requiresSubscription":true},{"quality":"320k","available":true,"requiresSubscription":false},{"quality":"128k","available":true,"requiresSubscription":false}],"availability":{"status":"unknown","requiresSubscription":false}}],"page":1,"hasMore":false,"total":1})
             }

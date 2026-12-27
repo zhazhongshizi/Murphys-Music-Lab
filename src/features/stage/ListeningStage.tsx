@@ -24,6 +24,8 @@ import { StageSpectrum } from "../spectrum/StageSpectrum";
 import { CachedGlow } from "./CachedGlow";
 import type { GlowIntensityLevel } from "./coverPalette";
 import { SongArtistLinks } from "../artist/SongArtistLinks";
+import { MaterialLayer } from "../appearance/MaterialLayer";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
 
 const selectNativeMode = (snapshot: PlayerSnapshot) => snapshot.nativeMode;
 const selectPosition = (snapshot: PlayerSnapshot) => snapshot.positionMs;
@@ -48,12 +50,15 @@ const seekLyricLine = (atMs: number) => {
 function StageScrollingLyrics({
   track,
   wordMotionEnabled = false,
+  allowLineMotion,
   playbackActive = false,
 }: {
   track: NonNullable<ReturnType<typeof getCurrentTrack>>;
   wordMotionEnabled?: boolean;
+  allowLineMotion?: boolean;
   playbackActive?: boolean;
 }) {
+  const appearance = useAppearanceContext();
   const activeIndex = usePlayerSelector((snapshot) => activeLyricIndexAt(snapshot.positionMs, track.lyrics));
   const pastCount = usePlayerSelector((snapshot) => pastLyricCountAt(snapshot.positionMs, track.lyrics));
   const lyricsStatus = usePlayerSelector(selectLyricsStatus);
@@ -71,6 +76,12 @@ function StageScrollingLyrics({
       onSeek={seekLyricLine}
       centerOnMount
       wordMotionEnabled={wordMotionEnabled}
+      allowLineMotion={allowLineMotion}
+      stroke={appearance?.committed.stageStroke ?? "existing"}
+      customPaletteActive={Boolean(appearance && (appearance.resolved.themeActive || appearance.committed.lyricSource !== "theme"))}
+      customStyle={appearance?.resolved.stageLyricStyle}
+      lyricFontStyle={appearance?.lyricFontStyle}
+      lyricFontKey={appearance?.lyricFontKey}
       playbackActive={playbackActive}
     />
   );
@@ -112,6 +123,10 @@ export function ListeningStage({
   const nativeMode = usePlayerSelector(selectNativeMode);
   const requestedQuality = usePlayerSelector(selectRequestedQuality);
   const isPlaying = usePlayerSelector(selectStagePlaying);
+  const appearance = useAppearanceContext();
+  const allowLineMotion = appearance
+    ? appearance.lyricMotionEnabled && !appearance.gameModeActive && !appearance.reducedMotion && (wordMotionEnabled || appearance.committed.stageStroke === "solid" || appearance.committed.stageStroke === "line")
+    : wordMotionEnabled;
 
   if (!track) {
     return (
@@ -128,6 +143,12 @@ export function ListeningStage({
 
   return (
     <main className="stage" data-playing={isPlaying} id="main-content">
+      <MaterialLayer
+        materialId={appearance?.resolved.materialId ?? null}
+        opacity={appearance?.resolved.materialOpacityStage ?? 0}
+        tone={appearance?.resolved.materialTone ?? "dark"}
+        scene="stage"
+      />
       <div
         aria-hidden="true"
         className="stage__ambient"
@@ -178,6 +199,7 @@ export function ListeningStage({
         <StageScrollingLyrics
           track={track}
           wordMotionEnabled={wordMotionEnabled}
+          allowLineMotion={allowLineMotion}
           playbackActive={windowActive && isPlaying}
         />
       </StageLyricsPanel>

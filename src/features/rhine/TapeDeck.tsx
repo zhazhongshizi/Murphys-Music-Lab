@@ -4,6 +4,7 @@ import { PlaybackNotice } from "../player/PlaybackNotice";
 import { SourceBadge } from "../providers/SourceBadge";
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
 import { DeckCaption } from "./DeckCaption";
 import { DeckOutroPreview } from "./DeckOutroPreview";
 import { DeckPlaylistAction } from "./DeckPlaylistAction";
@@ -35,19 +36,21 @@ function DeckTimeline() {
 }
 
 function DeckLyric({ onOpen }: { onOpen: () => void }) {
+  const appearance = useAppearanceContext();
   const track = usePlayerSelector(getCurrentTrack);
   const lyricsStatus = usePlayerSelector((s) => s.lyricsStatus);
   const index = usePlayerSelector(s => activeLyricIndexAt(s.positionMs, getCurrentTrack(s)?.lyrics ?? []));
   const lines = track?.lyrics ?? [];
   const line = index >= 0 ? lines[index] : undefined;
+  const fontAttr = appearance?.lyricFontKey ? "custom" : undefined;
   if (!line?.original.trim()) {
     if (track?.id.startsWith("bilibili:") && lyricsStatus === "error") {
-      return <button className="rhine-deck-lyric" onClick={onOpen} aria-label="展开完整歌词" data-lyrics-status="error"><span>字幕加载失败</span></button>;
+      return <button className="rhine-deck-lyric" data-lyric-font={fontAttr} style={appearance?.lyricFontStyle} onClick={onOpen} aria-label="展开完整歌词" data-lyrics-status="error"><span>字幕加载失败</span></button>;
     }
     return null;
   }
   const lineKey = `${track?.id ?? ""}:${index}`;
-  return <button className="rhine-deck-lyric" onClick={onOpen} aria-label="展开完整歌词"><span key={lineKey}>{line.original}</span>{line.translation?.trim() && <small key={`${lineKey}:tr`}>{line.translation}</small>}</button>;
+  return <button className="rhine-deck-lyric" data-lyric-font={fontAttr} style={appearance?.lyricFontStyle} onClick={onOpen} aria-label="展开完整歌词"><span key={lineKey}>{line.original}</span>{line.translation?.trim() && <small key={`${lineKey}:tr`}>{line.translation}</small>}</button>;
 }
 
 function VolumeDial() {

@@ -20,12 +20,12 @@ pub(crate) async fn remote_set_enabled(
         library: state.library.clone(),
         queue: state.queue.clone(),
         auth: state.auth_snapshot.clone(),
-        tracks: std::sync::Mutex::new(std::collections::HashMap::new()),
-        covers: std::sync::Mutex::new(std::collections::HashSet::new()),
+        tracks: std::sync::Mutex::new(hashlink::LinkedHashMap::new()),
+        covers: std::sync::Mutex::new(hashlink::LinkedHashSet::new()),
         registry: Some(state.registry.clone()),
         netease: state.netease.clone(),
         bilibili: state.bilibili.clone(),
-        provider_tracks: std::sync::Mutex::new(std::collections::HashMap::new()),
+        provider_tracks: std::sync::Mutex::new(hashlink::LinkedHashMap::new()),
         provider_permits: remote::default_provider_permits(),
     });
     tauri::async_runtime::spawn_blocking(move || {

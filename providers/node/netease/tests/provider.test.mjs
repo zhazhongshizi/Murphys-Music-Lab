@@ -116,7 +116,7 @@ test('filtered container pagination and likes preserve ID identity/order and >53
 });
 test('likes display matches the liked playlist across pages, refresh and reordered/missing song details; membership stays separate',async()=>{
   const {p,t}=await ready(),call=t.call.bind(t);
-  let ordered=[9,3,7,1];
+  let ordered=[9,3,7,1], snapshots=0;
   t.call=async(name,q)=>{
     if(name==='user_playlist')return {body:{code:200,more:false,playlist:[
       {...playlist(8),name:'我喜欢的音乐'},
@@ -124,6 +124,7 @@ test('likes display matches the liked playlist across pages, refresh and reorder
       {...playlist(5),name:'Renamed liked playlist',specialType:5},
     ]}};
     if(name==='playlist_detail'){
+      snapshots++;
       assert.equal(q.id,'5');
       return {body:{code:200,playlist:{...playlist(5),trackCount:ordered.length,trackIds:ordered.map(id=>({id}))}}};
     }
@@ -132,6 +133,7 @@ test('likes display matches the liked playlist across pages, refresh and reorder
   };
   const first=await p.handle('library.likes',{page:1,pageSize:2});
   const second=await p.handle('library.likes',{page:2,pageSize:2});
+  assert.equal(snapshots,1);
   const detail=await p.handle('library.tracks',{containerId:'5',page:1,pageSize:4});
   const ids=page=>page.items.map(t=>t.ref.songId);
   assert.deepEqual([...ids(first),...ids(second)],ids(detail));
