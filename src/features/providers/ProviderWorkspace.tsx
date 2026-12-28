@@ -292,7 +292,7 @@ function ReadyWorkspace({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastWrite, setLastWrite] = useState<ProviderWriteRequest | null>(null);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [newPlaylistName, setNewPlaylistName] = useState<string | null>(null);
   const [armedDeleteId, setArmedDeleteId] = useState("");
   const [openedEntity, setOpenedEntity] = useState<CatalogEntity | null>(null);
   const entityOrigin = useRef<HTMLElement | null>(null);
@@ -919,7 +919,7 @@ function ReadyWorkspace({
       if (receipt.status === "applied") {
         setLastWrite(null);
         setArmedDeleteId("");
-        if (request.operation.kind === "createPlaylist") setNewPlaylistName("");
+        if (request.operation.kind === "createPlaylist") setNewPlaylistName(null);
         setSelected(new Map());
         setSelectedVideos(new Map());
         if (request.operation.kind === "setSubscribed" && container?.id === request.operation.containerId) {
@@ -939,7 +939,7 @@ function ReadyWorkspace({
   }
 
   function handleCreatePlaylist() {
-    const trimmed = newPlaylistName.trim();
+    const trimmed = newPlaylistName?.trim();
     if (id !== "netease" || !trimmed || !caps.writeActions.includes("playlist.create") || busy || Boolean(lastWrite)) return;
     void write({
       providerId: "netease",
@@ -962,7 +962,7 @@ function ReadyWorkspace({
     }
     if (armedDeleteId !== row.id) {
       setArmedDeleteId(row.id);
-      setNotice(`再次点击“确认删除 ${row.title}”才会提交删除`);
+      setNotice("");
       return;
     }
     setArmedDeleteId("");

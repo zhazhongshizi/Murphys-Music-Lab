@@ -1,3 +1,4 @@
+import { PlaylistActions, PlaylistCreator } from "./PlaylistControls";
 import { hasPlaybackTransport } from "../../backend/playbackTransport";
 import { useEffect, useRef, useState } from "react";
 
@@ -260,7 +261,8 @@ export default function LibraryWorkspace({
     page: remote || section !== "liked" ? remotePage : 1, onSelect: setSelectedId });
   const [createdRetry, setCreatedRetry] = useState(0);
   const [favoriteRetry, setFavoriteRetry] = useState(0);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [newPlaylistName, setNewPlaylistName] = useState<string | null>(null);
+  const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [libraryNotice, setLibraryNotice] = useState("");
   const [armedDeleteId, setArmedDeleteId] = useState("");
   const [targetPlaylistId, setTargetPlaylistId] = useState("");
@@ -492,16 +494,19 @@ export default function LibraryWorkspace({
   }
 
   async function handleCreatePlaylist() {
-    const name = newPlaylistName.trim();
-    if (!name) return;
+    const name = newPlaylistName?.trim();
+    if (!name || creatingPlaylist) return;
+    setCreatingPlaylist(true);
     setLibraryNotice("正在创建歌单…");
     try {
       await createPlaylist(name);
-      setNewPlaylistName("");
+      setNewPlaylistName(null);
       await refreshCreatedPlaylists();
       setLibraryNotice("歌单已创建并完成读回核对");
     } catch {
       setLibraryNotice("创建结果未确认；应用没有自动重复提交");
+    } finally {
+      setCreatingPlaylist(false);
     }
   }
 
@@ -509,13 +514,13 @@ export default function LibraryWorkspace({
     if (!playlist.editableId) return;
     if (armedDeleteId !== playlist.id) {
       setArmedDeleteId(playlist.id);
-      setLibraryNotice(`再次点击“确认删除 ${playlist.title}”才会提交`);
+      setLibraryNotice("");
       return;
     }
+    setArmedDeleteId("");
     setLibraryNotice("正在删除并重新读取歌单…");
     try {
       await deletePlaylist(playlist.editableId);
-      setArmedDeleteId("");
       await refreshCreatedPlaylists();
       setLibraryNotice("歌单已删除并完成读回核对");
     } catch {
@@ -829,24 +834,13 @@ export default function LibraryWorkspace({
             <div role="alert" className="catalog-empty"><p>账号恢复失败</p><span>请打开账号面板重新登录。</span></div>
           ) : (
             <div className="playlist-workspace">
-              <form
-                className="playlist-create"
-                hidden={remote}
-                onSubmit={(event) => { event.preventDefault(); void handleCreatePlaylist(); }}
-              >
-                <label htmlFor="new-playlist-name">新建歌单</label>
-                <input
-                  id="new-playlist-name"
-                  maxLength={100}
-                  onChange={(event) => setNewPlaylistName(event.currentTarget.value)}
-                  placeholder="输入歌单名称"
-                  value={newPlaylistName}
-                />
-                <button className="text-button text-button--primary" disabled={!newPlaylistName.trim()} type="submit">创建</button>
-              </form>
-              {libraryNotice ? <p aria-live="polite" className="organizer-message">{libraryNotice}</p> : null}
               <section aria-labelledby="created-playlists-title">
-                <h2 id="created-playlists-title">我创建的{createdPlaylistsState.state === "ready" ? ` · ${createdPlaylistsState.page.total}` : ""}</h2>
+                <div className="playlist-heading">
+                  <h2 id="created-playlists-title">我创建的{createdPlaylistsState.state === "ready" ? ` · ${createdPlaylistsState.page.total}` : ""}</h2>
+                  {!remote && <PlaylistCreator name={newPlaylistName} change={setNewPlaylistName}
+                    disabled={creatingPlaylist} submit={handleCreatePlaylist} />}
+                </div>
+                {libraryNotice ? <p aria-live="polite" className="organizer-message">{libraryNotice}</p> : null}
                 {createdPlaylistsState.state === "loading" || createdPlaylistsState.state === "idle" ? (
                   <div aria-live="polite" className="catalog-empty catalog-empty--section"><p>正在读取创建歌单</p></div>
                 ) : createdPlaylistsState.state === "error" ? (
@@ -861,10 +855,17 @@ export default function LibraryWorkspace({
                     <article className="playlist-card" key={playlist.id}>
                       <span className="section-label">CREATED</span>
                       <h3>{playlist.title}</h3><p>{playlist.songCount} 首歌曲</p>
-                      <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)} ref={playlist.id === createdPlaylists[0]?.id ? playlistReturnRef : undefined} type="button">打开歌单</button>
-                      <button className="text-button" hidden={remote} onClick={() => void handleDeletePlaylist(playlist)} type="button">
-                        {armedDeleteId === playlist.id ? `确认删除 ${playlist.title}` : "删除歌单"}
-                      </button>
+                      {remote ? (
+                        <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)}
+                          ref={playlist.id === createdPlaylists[0]?.id ? playlistReturnRef : undefined} type="button">打开歌单</button>
+                      ) : (
+                        <PlaylistActions title={playlist.title} open={() => void openPlaylist(playlist)}
+                          openRef={playlist.id === createdPlaylists[0]?.id ? playlistReturnRef : undefined}
+                          action={playlist.editableId ? {
+                            label: "删除歌单", run: () => void handleDeletePlaylist(playlist),
+                            confirming: armedDeleteId === playlist.id, cancel: () => setArmedDeleteId(""),
+                          } : undefined} />
+                      )}
                     </article>
                   ))}
                 </div>}
@@ -885,8 +886,12 @@ export default function LibraryWorkspace({
                     <article className="playlist-card" key={playlist.id}>
                       <span className="section-label">FAVORITE</span>
                       <h3>{playlist.title}</h3><p>{playlist.songCount} 首歌曲</p>
-                      <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)} type="button">打开歌单</button>
-                      <button className="text-button" hidden={remote} onClick={() => void handleFavoritePlaylist(playlist, false)} type="button">取消收藏</button>
+                      {remote ? (
+                        <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)} type="button">打开歌单</button>
+                      ) : (
+                        <PlaylistActions title={playlist.title} open={() => void openPlaylist(playlist)}
+                          action={{ label: "取消收藏", run: () => void handleFavoritePlaylist(playlist, false) }} />
+                      )}
                     </article>
                   )) : null}
                 </div>}

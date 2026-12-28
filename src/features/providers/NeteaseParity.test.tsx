@@ -514,6 +514,7 @@ describe("NetEase QQ-parity A1-C1", () => {
     expect(within(systemCard).queryByRole("button", { name: /删除/ })).not.toBeInTheDocument();
 
     // Create playlist
+    fireEvent.click(screen.getByRole("button", { name: "新建歌单" }));
     fireEvent.change(screen.getByLabelText("新建歌单"), { target: { value: "深夜电台" } });
     fireEvent.click(screen.getByRole("button", { name: "创建" }));
     await waitFor(() =>
@@ -534,12 +535,13 @@ describe("NetEase QQ-parity A1-C1", () => {
       .mockResolvedValueOnce({ status: "applied", affectedCount: null });
 
     const userCard = (await screen.findByRole("heading", { name: "通勤歌单" })).closest("article")!;
+    fireEvent.click(within(userCard).getByRole("button", { name: "管理歌单 通勤歌单" }));
     fireEvent.click(within(userCard).getByRole("button", { name: "删除歌单" }));
     expect(api.nativeProviderWrite).toHaveBeenCalledTimes(1); // Not sent on first click!
     fireEvent.click(within(userCard).getByRole("button", { name: "确认删除 通勤歌单" }));
 
     await screen.findByText(/结果待核对，可能部分完成/);
-    expect(within(userCard).getByRole("button", { name: "删除歌单" })).toBeDisabled();
+    expect(within(userCard).getByRole("button", { name: "管理歌单 通勤歌单" })).toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "只读核对结果" }));
     await waitFor(() =>

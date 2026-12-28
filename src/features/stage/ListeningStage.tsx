@@ -16,6 +16,7 @@ import {
 } from "../player/playerStore";
 import { PlaybackQualitySelector } from "../player/PlaybackQualitySelector";
 import { SourceBadge } from "../providers/SourceBadge";
+import { isRemotePlayback } from "../../backend/playbackTransport";
 import { SOURCE_LABELS } from "../providers/DesktopProviders";
 import { trackProvider } from "../../contracts/providerIdentity";
 import { MvLyricOffsetControl } from "../player/MvPlaybackSettings";
@@ -174,8 +175,14 @@ export function ListeningStage({
         <AlbumArtwork track={track} renderable={windowRenderable} />
         <div key={track.id} className="stage__metadata">
           <p className="stage__album">{track.album}</p>
-          <h1>{track.title}</h1>
-          <SourceBadge track={track} />
+          {isRemotePlayback() ? (
+            <><h1>{track.title}</h1><SourceBadge track={track} /></>
+          ) : (
+            <div className="stage__track-heading">
+              <h1>{track.title}</h1>
+              <SourceBadge track={track} icon />
+            </div>
+          )}
           <p><SongArtistLinks track={track} /></p>
         </div>
         <div className="stage__quality" aria-label="播放质量">

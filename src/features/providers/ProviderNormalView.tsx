@@ -1,3 +1,4 @@
+import { PlaylistActions, PlaylistCreator } from "../library/PlaylistControls";
 import type { ReactNode, RefObject } from "react";
 import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type {
@@ -164,7 +165,7 @@ export interface ProviderNormalViewProps {
   readonly orderedSelectedTracks: readonly ProviderTrack[];
   readonly orderedSelectedVideos: readonly ProviderVideo[];
   readonly searchHistoryEntries: readonly { query: string; type: ProviderSearchKind }[];
-  readonly newPlaylistName: string;
+  readonly newPlaylistName: string | null;
   readonly armedDeleteId: string;
   readonly suggestionKey: string;
   readonly fetchSuggestions?: (keyword: string, generation: number) => Promise<{ readonly keyword: string; readonly items: readonly string[] }>;
@@ -180,7 +181,7 @@ export interface ProviderNormalViewProps {
   readonly onFilterResultPageChange: (nextPage: number) => void;
   readonly onOpenContainer: (row: ProviderContainer) => void;
   readonly onOpenEntity: (entity: CatalogEntity) => void;
-  readonly onNewPlaylistNameChange: (value: string) => void;
+  readonly onNewPlaylistNameChange: (value: string | null) => void;
   readonly onCreatePlaylist: () => void;
   readonly onDeletePlaylist: (row: ProviderContainer) => void;
   readonly onCancelDelete: () => void;
@@ -569,33 +570,6 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
           </div>
         )}
 
-        {canCreatePlaylist && (
-          <form
-            className="playlist-create"
-            onSubmit={event => {
-              event.preventDefault();
-              onCreatePlaylist();
-            }}
-          >
-            <label htmlFor="netease-new-playlist-name">新建歌单</label>
-            <input
-              id="netease-new-playlist-name"
-              maxLength={100}
-              disabled={busy || Boolean(lastWrite)}
-              value={newPlaylistName}
-              placeholder="输入歌单名称"
-              onChange={event => onNewPlaylistNameChange(event.currentTarget.value)}
-            />
-            <button
-              className="text-button text-button--primary"
-              type="submit"
-              disabled={busy || Boolean(lastWrite) || !newPlaylistName.trim()}
-            >
-              创建
-            </button>
-          </form>
-        )}
-
         {query && !container && !video && <p className="provider-query-summary">搜索结果：{query}</p>}
         {inListSearching && !isRowsLoading && !isRowsError && (
           <p className="provider-query-summary" role="status">“{filterQuery.trim()}” · 共 {rawMatchedRowsCount} 项匹配</p>
@@ -691,6 +665,14 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
             {notice}
           </p>
         </div>
+
+        {canCreatePlaylist && (
+          <div className="playlist-heading">
+            <h2>我创建的{result?.total != null ? ` · ${result.total}` : ""}</h2>
+            <PlaylistCreator name={newPlaylistName} change={onNewPlaylistNameChange}
+              disabled={busy || Boolean(lastWrite)} submit={onCreatePlaylist} />
+          </div>
+        )}
 
         {isRowsLoading ? (
           <div className="catalog-empty" role="status">
@@ -804,25 +786,14 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                     </p>
                   </div>
                   {row.description ? <p className="provider-container-card__desc">{row.description}</p> : null}
-                  <button className="text-button text-button--primary" type="button" onClick={() => onOpenContainer(row)}>
-                    {row.kind === "favoriteFolder" ? "打开收藏夹" : "打开歌单"}
-                  </button>
-                  {showDelete && (
-                    <div className="provider-buttons">
-                      <button
-                        className="text-button"
-                        type="button"
-                        disabled={busy || Boolean(lastWrite)}
-                        onClick={() => onDeletePlaylist(row)}
-                      >
-                        {isArmed ? `确认删除 ${row.title}` : "删除歌单"}
-                      </button>
-                      {isArmed && (
-                        <button className="text-button" type="button" disabled={busy} onClick={onCancelDelete}>
-                          取消
-                        </button>
-                      )}
-                    </div>
+                  {row.kind === "favoriteFolder" ? (
+                    <button className="text-button text-button--primary" type="button" onClick={() => onOpenContainer(row)}>打开收藏夹</button>
+                  ) : (
+                    <PlaylistActions title={row.title} open={() => onOpenContainer(row)}
+                      action={showDelete ? {
+                        label: "删除歌单", run: () => onDeletePlaylist(row),
+                        disabled: busy || Boolean(lastWrite), confirming: isArmed, cancel: onCancelDelete,
+                      } : undefined} />
                   )}
                 </article>
               );

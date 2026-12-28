@@ -455,6 +455,24 @@ it("source labels preserve four platform identities and video part labels", () =
   expect(screen.getByText("网易云")).toBeInTheDocument(); expect(screen.getByText(/Bilibili.*P2/)).toBeInTheDocument(); expect(screen.getByText("QQ 音乐")).toBeInTheDocument(); expect(screen.getByText("本地音乐")).toBeInTheDocument();
 });
 
+it("播放来源图标保留平台名、分 P 编号与标题，未知来源回退文字", () => {
+  render(<>
+    <SourceBadge icon track={song} />
+    <SourceBadge icon track={part} />
+    <SourceBadge icon track={{ id: "qqSong" }} />
+    <SourceBadge icon track={{ id: `local_${"a".repeat(64)}_mp3` }} />
+    <SourceBadge icon track={{ id: "invalid:id" }} />
+  </>);
+  for (const name of ["网易云", "QQ 音乐", "本地音乐"]) {
+    const badge = screen.getByRole("img", { name: `曲目来源：${name}` });
+    expect(badge).toHaveAttribute("title", name);
+    expect(badge.querySelector("svg")).toBeInTheDocument();
+    expect(badge.textContent).toBe("");
+  }
+  expect(screen.getByTitle("Bilibili · P2 · 第二 P").textContent).toBe("P2");
+  expect(screen.getByText("未知来源")).toBeInTheDocument();
+});
+
 async function openRhinePlaylist(id: NewProviderId) {
   await open("rhine", id);
   fireEvent.click(screen.getByRole("button", { name: "自建" }));

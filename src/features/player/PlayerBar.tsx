@@ -153,7 +153,7 @@ export function PlayerBar({
             ) : (
               <strong>{track.title}</strong>
             )}
-            <SourceBadge track={track} />
+            <SourceBadge track={track} icon={variant === "dock"} />
             {canLike ? (
               <div className="player-bar__like-wrap">
                 {likeNotice ? (

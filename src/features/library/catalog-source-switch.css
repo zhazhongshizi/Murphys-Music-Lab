@@ -78,10 +78,6 @@
   pointer-events: none;
 }
 
-.catalog-source-switch [aria-pressed="true"][data-source="qqmusic"] svg { color: #70e8ab; }
-.catalog-source-switch [aria-pressed="true"][data-source="netease"] svg { color: #ff8585; }
-.catalog-source-switch [aria-pressed="true"][data-source="bilibili"] svg { color: #80d7fe; }
-
 [data-cover-tone="light"] .catalog-source-switch {
   background: rgb(25 42 58 / 10%);
   box-shadow: inset 0 0 0 1px rgb(25 42 58 / 12%);
@@ -91,10 +87,6 @@
   background: rgb(255 255 255 / 80%);
   box-shadow: inset 0 0 0 1px rgb(25 42 58 / 12%), 0 1px 3px rgb(8 20 25 / 12%);
 }
-
-[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="qqmusic"] svg { color: #00784e; }
-[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="netease"] svg { color: #c33240; }
-[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="bilibili"] svg { color: #00759e; }
 
 /* Only the second row in this catalog uses text tabs. */
 .catalog-pane:has(> .catalog-pane__header .catalog-source-switch) > .catalog-type-tabs {

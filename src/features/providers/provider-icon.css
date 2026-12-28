@@ -1,0 +1,26 @@
+.provider-icon[data-brand="qqmusic"] { color: #70e8ab; }
+.provider-icon[data-brand="netease"] { color: #ff8585; }
+.provider-icon[data-brand="bilibili"] { color: #80d7fe; }
+[data-cover-tone="light"] .provider-icon[data-brand="qqmusic"] { color: #00784e; }
+[data-cover-tone="light"] .provider-icon[data-brand="netease"] { color: #c33240; }
+[data-cover-tone="light"] .provider-icon[data-brand="bilibili"] { color: #00759e; }
+
+.playback-source {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  color: var(--paper-muted);
+  font: 600 11px/1.2 var(--font-body);
+  white-space: nowrap;
+}
+
+.stage__track-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.stage__track-heading h1 { min-width: 0; }
+.stage__track-heading .provider-icon { width: 23px; height: 23px; }

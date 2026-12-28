@@ -10,6 +10,7 @@ import type { ProviderContainer, ProviderPage, ProviderSnapshot, ProviderTrack }
 import constants from "../../../contracts/protocol-v2.constants.json";
 import { DesktopProviders } from "../providers/DesktopProviders";
 import * as providers from "../../backend/providersAdapter";
+import { createPlaylist, deletePlaylist } from "../../backend/libraryAdapter";
 
 const {
   discoverMock,
@@ -466,6 +467,33 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
   });
 
   describe("歌单页内来源切换", () => {
+    it("行内创建支持取消、空白拦截和 Enter 提交，管理操作不会打开歌单或跳过确认", async () => {
+      const user = userEvent.setup();
+      renderWorkspace("playlists");
+      const trigger = () => screen.getByRole("button", { name: "新建歌单" });
+      await screen.findByRole("heading", { name: "我喜欢" });
+      await user.click(trigger());
+      expect(screen.getByRole("textbox", { name: "新建歌单" })).toHaveFocus();
+      await user.keyboard("   {Enter}{Escape}");
+      expect(createPlaylist).not.toHaveBeenCalled();
+      await user.click(trigger());
+      await user.keyboard(" 夜航 {Enter}");
+      await screen.findByText("歌单已创建并完成读回核对");
+      expect(createPlaylist).toHaveBeenCalledExactlyOnceWith("夜航");
+      expect(trigger()).toBeEnabled();
+      const manage = screen.getByRole("button", { name: "管理歌单 我喜欢" });
+      await user.click(manage);
+      await user.click(screen.getByRole("button", { name: "删除歌单" }));
+      await user.keyboard("{Escape}");
+      expect(manage).toHaveFocus();
+      await user.click(manage);
+      await user.click(screen.getByRole("button", { name: "删除歌单" }));
+      expect(deletePlaylist).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "确认删除 我喜欢" }));
+      expect(deletePlaylist).toHaveBeenCalledExactlyOnceWith("88");
+      expect(playlistSongsMock).not.toHaveBeenCalled();
+    });
+
     const folder = (id: "netease" | "bilibili"): ProviderContainer => ({
       providerId: id, id: id === "netease" ? "netease:playlist:7" : "bilibili:favorite:7",
       kind: id === "netease" ? "playlist" : "favoriteFolder", ownership: "created",
