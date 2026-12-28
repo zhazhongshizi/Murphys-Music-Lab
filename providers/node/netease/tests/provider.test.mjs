@@ -13,10 +13,10 @@ import { runProvider } from '../main.mjs';
 const schema=JSON.parse(readFileSync(new URL('../../../../contracts/protocol-v2.schema.json',import.meta.url)));
 const constants=JSON.parse(readFileSync(new URL('../../../../contracts/protocol-v2.constants.json',import.meta.url)));
 const ajv=new Ajv({strict:false});ajv.addSchema(schema);
-const track=n=>({id:n,name:`song ${n}`,ar:[{name:'artist'}],al:{name:'album',picUrl:'https://p1.music.126.net/a.jpg'},dt:120000});
+const track=(n,extra={})=>({id:n,name:`song ${n}`,ar:[{id:101,name:'artist'},{id:102,name:'guest'}],al:{id:201,name:'album',picUrl:'https://p1.music.126.net/a.jpg'},dt:120000,...extra});
 const playlist=(n,owner='1',subscribed=false)=>({id:n,name:`list ${n}`,creator:{userId:owner},subscribed,trackCount:3,description:''});
 class Fake {
-  constructor(){this.calls=[];this.cookie='SYNTHETIC_ONLY';this.mode='';this.delayMs=0;}
+  constructor(){this.calls=[];this.cookie='SYNTHETIC_ONLY';this.mode='';this.delayMs=0;this.fmSeq=0;this.foreignSubscribed=false;}
   reset(){} setCookie(c){this.cookie=c;} restore(c){assert.equal(c.providerId,'netease');}
   credential(){return {version:1,providerId:'netease',payload:JSON.stringify({cookie:this.cookie})};}
   async call(name,p={}){
@@ -27,21 +27,40 @@ class Fake {
     if(this.mode==='verify')return {body:{code:8821,verifyId:'v1'},cookie:[]};
     if(this.mode==='expired')return {body:{code:301},cookie:[]};
     if(this.mode==='playlist403'&&name==='playlist_detail')return {body:{code:403},cookie:[]};
+    if(this.mode==='artist404'&&name==='artist_detail')return {body:{code:404},cookie:[]};
     if(this.mode==='playback460Top'&&name==='song_url_v1')return {body:{code:-460},cookie:[]};
     if(this.mode==='playback460Data'&&name==='song_url_v1')return {body:{code:200,data:[{id:1,url:null,code:-460,fee:0,freeTrialInfo:null}]},cookie:[]};
     if(this.mode==='search460'&&name==='cloudsearch')return {body:{code:-460},cookie:[]};
     if(this.mode==='vip'&&name==='song_url_v1')return {body:{code:200,data:[{id:1,url:null,code:-110,fee:1,freeTrialInfo:null}]},cookie:[]};
     if(this.mode==='grey'&&name==='song_url_v1')return {body:{code:200,data:[{id:1,url:null,code:404,fee:8,freeTrialInfo:null}]},cookie:[]};
+    const cloud=p.type===100
+      ?{result:{artistCount:2,artists:[{id:101,name:'Artist A',picUrl:'https://p1.music.126.net/ar1.jpg'},{id:102,name:'Artist A',picUrl:'https://p1.music.126.net/ar2.jpg'}]}}
+      :p.type===10
+        ?{result:{albumCount:1,albums:[{id:201,name:'Album X',artists:[{id:101,name:'Artist A'}],publishTime:1704067200000,size:10,picUrl:'https://p1.music.126.net/al1.jpg'}]}}
+        :{result:{songCount:3,songs:[track(1),track(2)]}};
     const data={
       login_status:{data:{code:200,account:{id:1},profile:{userId:1,nickname:'fixture'}}},
       logout:{code:200},
-      cloudsearch:{result:{songCount:3,songs:[track(1),track(2)]}},search:{result:{playlistCount:1,playlists:[playlist(1)]}},
-      user_playlist:{more:false,playlist:[{...playlist(1),specialType:5},playlist(2,'2',true),playlist(3)]},
-      playlist_detail:{playlist:{...playlist(p.id??1),trackIds:[{id:1},{id:2},{id:3}]}},likelist:{ids:[1,2,3]},
+      search_suggest_pc:{data:{result:[{keyword:'夜航星'},{keyword:'夜航星 live'},{keyword:'夜航星'}]}},
+      cloudsearch:cloud,search:{result:{playlistCount:1,playlists:[playlist(1)]}},
+      artist_detail:{data:{artist:{id:Number(p.id)||101,name:'Artist A',avatar:'https://p1.music.126.net/ar1.jpg',briefDesc:'Brief bio'}}},
+      artist_desc:{briefDesc:'Detailed brief',introduction:[{ti:'Discography',txt:'Multiple albums'}]},
+      artist_songs:{songs:[track(1),track(2,{privilege:{st:-200}})],total:5,more:true},
+      artist_album:{hotAlbums:[{id:201,name:'Album X',artists:[{id:101,name:'Artist A'}],publishTime:1704067200000,size:10,picUrl:'https://p1.music.126.net/al1.jpg'}],artist:{albumSize:3},more:true},
+      album:{album:{id:Number(p.id)||201,name:'Album X',artists:[{id:101,name:'Artist A'},{id:102,name:'Guest B'}],publishTime:1704067200000,size:2,description:'Album desc',picUrl:'https://p1.music.126.net/al1.jpg'},songs:[{id:11,name:'Track 1',ar:[{id:101,name:'Artist A'}],dt:180000},{id:12,name:'Track 2',ar:[{id:101,name:'Artist A'}],dt:200000,privilege:{st:-100}}]},
+      top_song:{data:[track(31),track(32)]},
+      recommend_songs:{data:{dailyDate:'2026-12-28',dailySongs:[track(41),track(42)]}},
+      personalized:{result:[{id:501,name:'Rec List 1',copywriter:'Daily pick',picUrl:'https://p1.music.126.net/p501.jpg',trackCount:20,playCount:123456},{id:502,name:'Rec List 2',copywriter:'',picUrl:'https://p1.music.126.net/p502.jpg',trackCount:15,playCount:9876}]},
+      personal_fm:{data:[track(600+this.fmSeq*2+1),track(600+this.fmSeq*2+2)]},
+      user_playlist:{more:false,playlist:[{...playlist(1),specialType:5},playlist(2,'2',true),{...playlist(3),specialType:0}]},
+      playlist_detail:{playlist:{...playlist(p.id??1,String(p.id)==='501'?'99':'1',false),specialType:String(p.id)==='1'?5:0,trackIds:[{id:1},{id:2},{id:3}]}},
+      playlist_detail_dynamic:{subscribed:this.foreignSubscribed},
+      likelist:{ids:[1,2,3]},
       song_detail:{songs:(p.ids??'1').split(',').filter(n=>n!=='3').map(n=>n==='99'?{id:99,name:null,dt:0}:track(n))},
       lyric_new:{lrc:{lyric:'[00:01.00]line'},tlyric:{lyric:'[00:01.00]翻译'},romalrc:{lyric:'   '}},
       song_url_v1:{data:[{id:1,url:'https://m801.music.126.net/a.mp3',type:'mp3',br:320000,time:120000,expi:1200,fee:0,freeTrialInfo:this.mode==='trial'?{}:null}]},
     };
+    if(name==='personal_fm')this.fmSeq+=1;
     if(!data[name])throw new Error('fixture missing');
     return {body:{code:200,...data[name]},cookie:[]};
   }
@@ -246,4 +265,71 @@ test('fixed transport emits only allowed upstream requests, preserves safe cooki
   const r=await t.call('likelist',{uid:'1'});assert.equal(r.body.code,200);assert.equal(calls.length,1);
   assert.equal(calls[0][0],'https://interfacepc.music.163.com/eapi/song/like/get');assert.equal(calls[0][1].redirect,'error');
   assert.match(t.credential().payload,/SYNTHETIC_ONLY/);assert.doesNotMatch(t.cookieString(),/HttpOnly|Path=/);
+});
+test('A1-B4 read projections satisfy frozen v2 schema and semantic invariants',async()=>{
+  const {p,t}=await ready();
+  const cases={
+    'search.suggest':{keyword:'夜航'},
+    'search.artists':{keyword:'Artist',page:1,pageSize:20},
+    'search.albums':{keyword:'Album',page:1,pageSize:20},
+    'artist.detail':{artistId:'101'},
+    'artist.songs':{artistId:'101',page:1,pageSize:20},
+    'artist.albums':{artistId:'101',page:1,pageSize:20},
+    'album.detail':{albumId:'201'},
+    'discover.newSongs':{},
+    'recommend.songs':{},
+    'recommend.playlists':{page:1,pageSize:20},
+    'recommend.personalFm':{},
+  };
+  const results={};
+  for(const [m,params] of Object.entries(cases)){
+    const result=await p.handle(m,params);
+    results[m]=result;
+    const check=ajv.compile({$ref:`${schema.$id}#/$defs/${constants.methods[m].result}`});
+    assert.ok(check(result),`${m}: ${JSON.stringify(check.errors)}`);
+  }
+  assert.deepEqual(results['search.suggest'],{keyword:'夜航',items:['夜航星','夜航星 live']});
+  assert.deepEqual(results['search.artists'].items.map(a=>[a.id,a.name]),[['101','Artist A'],['102','Artist A']]);
+  assert.equal(results['search.albums'].items[0].publishDate,'2024-01-01');
+  assert.match(results['artist.detail'].description,/Detailed brief/);
+  assert.match(results['artist.detail'].description,/Discography\nMultiple albums/);
+  assert.equal(results['artist.songs'].items[1].availability,'unavailable');
+  assert.deepEqual(results['album.detail'].tracks.map(x=>[x.ref.songId,x.album,x.albumId,x.availability]),[
+    ['11','Album X','201','unknown'],
+    ['12','Album X','201','unavailable'],
+  ]);
+  assert.deepEqual(results['discover.newSongs'].items.map(x=>x.ref.songId),['31','32']);
+  assert.ok(t.calls.some(([name,q])=>name==='top_song'&&q.type===0));
+  assert.equal(results['recommend.songs'].date,'2026-12-28');
+  assert.equal(results['recommend.playlists'].items[0].id,'501');
+  assert.equal(results['recommend.playlists'].items[0].playCount,123456);
+  assert.equal('ownership' in results['recommend.playlists'].items[0],false);
+
+  const foreignUncollected=await p.handle('library.container',{containerId:'501'});
+  assert.equal(foreignUncollected.subscribed,false);
+  assert.deepEqual(foreignUncollected.allowedActions,['playlist.subscribe','playlist.unsubscribe']);
+  t.foreignSubscribed=true;
+  const foreignCollected=await p.handle('library.container',{containerId:'501'});
+  assert.equal(foreignCollected.subscribed,true);
+  const likedSystem=await p.handle('library.container',{containerId:'1'});
+  assert.equal(likedSystem.system,true);
+  assert.equal(likedSystem.allowedActions.includes('playlist.delete'),false);
+  const normalOwn=await p.handle('library.container',{containerId:'3'});
+  assert.equal(normalOwn.system,undefined);
+  assert.equal(normalOwn.allowedActions.includes('playlist.delete'),true);
+
+  t.mode='artist404';
+  await assert.rejects(p.handle('artist.detail',{artistId:'999'}),e=>e.code==='media_unavailable');
+  t.mode='';
+  await assert.rejects(p.handle('search.suggest',{keyword:'   '}),e=>e.code==='invalid_params');
+});
+test('recommend.personalFm is never coalesced across concurrent batches and upstream loads all A1-C1 modules',async()=>{
+  const {p,t}=await ready();
+  t.delayMs=10;
+  const [b1,b2]=await Promise.all([p.handle('recommend.personalFm',{}),p.handle('recommend.personalFm',{})]);
+  assert.notDeepEqual(b1.items.map(x=>x.ref.songId),b2.items.map(x=>x.ref.songId));
+  const upstream=new Transport(async()=>{throw new Error('no network');}).upstream;
+  for(const mod of ['search_suggest_pc','artist_detail','artist_desc','artist_songs','artist_album','album','top_song','recommend_songs','personalized','personal_fm','playlist_create','playlist_delete']){
+    assert.equal(typeof upstream.module(mod),'function',`module ${mod} failed to load`);
+  }
 });

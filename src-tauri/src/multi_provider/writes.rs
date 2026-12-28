@@ -40,6 +40,12 @@ pub enum Operation {
         container_id: String,
         track_ids: Vec<String>,
     },
+    CreatePlaylist {
+        name: String,
+    },
+    DeletePlaylist {
+        container_id: String,
+    },
 }
 impl WriteRequest {
     fn raw(&self) -> Result<(&'static str, Value, String, &'static str), Error> {
@@ -117,6 +123,27 @@ impl WriteRequest {
                     },
                 )
             }
+            Operation::CreatePlaylist { name } if pid == OnlineProviderId::Netease => {
+                let trimmed = name.trim();
+                if trimmed.is_empty()
+                    || trimmed.chars().count() > 100
+                    || trimmed.chars().any(char::is_control)
+                {
+                    return Err(Error::Schema);
+                }
+                (
+                    "library.createPlaylist",
+                    json!({"name": trimmed}),
+                    format!("playlist-create:{trimmed}"),
+                    "playlist.create",
+                )
+            }
+            Operation::DeletePlaylist { container_id } if pid == OnlineProviderId::Netease => (
+                "library.deletePlaylist",
+                json!({"containerId": container(container_id)?}),
+                format!("container:{container_id}"),
+                "playlist.delete",
+            ),
             _ => return Err(Error::Context),
         };
         protocol::request(pid, "write-validation", result.0, result.1.clone())?;
@@ -142,30 +169,41 @@ impl WriteRequest {
         {
             return Err(Error::Context);
         }
-        if let Some(c) = params.get("containerId") {
-            let detail = registry.request(
-                self.provider_id,
-                g,
-                "library.container",
-                json!({"containerId":c}),
-            )?;
-            if detail["ok"] != true {
-                return Err(upstream(&detail));
-            }
-            let d = &detail["result"];
-            if d["id"] != *c {
-                return Err(Error::Context);
-            }
-            if matches!(
-                self.operation,
-                Operation::AddItems { .. } | Operation::RemoveItems { .. }
-            ) && (d["ownerId"] != self.account_id
-                || d["ownership"] != "created"
-                || !d["allowedActions"]
-                    .as_array()
-                    .is_some_and(|xs| xs.contains(&json!(action))))
-            {
-                return Err(Error::Upstream(ErrorCode::EntitlementDenied));
+        let skip_container_preflight =
+            verify_only && matches!(self.operation, Operation::DeletePlaylist { .. });
+        if !skip_container_preflight {
+            if let Some(c) = params.get("containerId") {
+                let detail = registry.request(
+                    self.provider_id,
+                    g,
+                    "library.container",
+                    json!({"containerId":c}),
+                )?;
+                if detail["ok"] != true {
+                    return Err(upstream(&detail));
+                }
+                let d = &detail["result"];
+                if d["id"] != *c {
+                    return Err(Error::Context);
+                }
+                let requires_owner = matches!(
+                    self.operation,
+                    Operation::AddItems { .. }
+                        | Operation::RemoveItems { .. }
+                        | Operation::DeletePlaylist { .. }
+                );
+                let is_system_delete = matches!(self.operation, Operation::DeletePlaylist { .. })
+                    && d.get("system") == Some(&Value::Bool(true));
+                if requires_owner
+                    && (is_system_delete
+                        || d["ownerId"] != self.account_id
+                        || d["ownership"] != "created"
+                        || !d["allowedActions"]
+                            .as_array()
+                            .is_some_and(|xs| xs.contains(&json!(action))))
+                {
+                    return Err(Error::Upstream(ErrorCode::EntitlementDenied));
+                }
             }
         }
         // c.begin() is serialized with sign-out's generation change in Registry.
@@ -467,5 +505,79 @@ mod tests {
         assert!(f.registry.restore(OnlineProviderId::Netease).unwrap());
         f.registry.sync_netease_likes().unwrap();
         assert_eq!(f.registry.cached_netease_likes().unwrap().as_ref(),&HashSet::from(["netease:track:1".into()]));
+    }
+    #[test]
+    fn netease_playlist_create_delete_and_system_exclusion_enforce_c1_boundaries() {
+        let create = WriteRequest {
+            provider_id: OnlineProviderId::Netease,
+            account_id: "42".into(),
+            operation: Operation::CreatePlaylist {
+                name: "新建歌单".into(),
+            },
+        };
+        let delete = WriteRequest {
+            provider_id: OnlineProviderId::Netease,
+            account_id: "42".into(),
+            operation: Operation::DeletePlaylist {
+                container_id: "netease:playlist:7".into(),
+            },
+        };
+        let f = Fixture::new(OnlineProviderId::Netease, "", Duration::from_secs(3));
+        assert_eq!(
+            create.execute(&f.registry, false).unwrap(),
+            json!({"status":"applied","affectedCount":null})
+        );
+        assert_eq!(
+            delete.execute(&f.registry, false).unwrap(),
+            json!({"status":"applied","affectedCount":null})
+        );
+        assert_eq!(f.count(), 2);
+
+        let sys = Fixture::new(OnlineProviderId::Netease, "system", Duration::from_secs(3));
+        assert_eq!(
+            delete.execute(&sys.registry, false),
+            Err(Error::Upstream(ErrorCode::EntitlementDenied))
+        );
+        assert_eq!(sys.count(), 0);
+
+        let foreign = Fixture::new(OnlineProviderId::Netease, "foreign", Duration::from_secs(3));
+        assert_eq!(
+            delete.execute(&foreign.registry, false),
+            Err(Error::Upstream(ErrorCode::EntitlementDenied))
+        );
+        assert_eq!(foreign.count(), 0);
+
+        let lost = Fixture::new(OnlineProviderId::Netease, "lost", Duration::from_secs(3));
+        assert_eq!(
+            create.execute(&lost.registry, false).unwrap()["status"],
+            "verificationPending"
+        );
+        assert_eq!(lost.count(), 1);
+        assert_eq!(
+            create.execute(&lost.registry, false),
+            Err(Error::Upstream(ErrorCode::OutcomeUnknown))
+        );
+        assert_eq!(lost.count(), 1);
+        assert_eq!(
+            create.execute(&lost.registry, true).unwrap()["status"],
+            "verificationPending"
+        );
+        assert_eq!(lost.count(), 1);
+
+        assert_eq!(
+            delete.execute(&lost.registry, false).unwrap()["status"],
+            "verificationPending"
+        );
+        assert_eq!(lost.count(), 2);
+        assert_eq!(
+            delete.execute(&lost.registry, false),
+            Err(Error::Upstream(ErrorCode::OutcomeUnknown))
+        );
+        assert_eq!(lost.count(), 2);
+        assert_eq!(
+            delete.execute(&lost.registry, true).unwrap()["status"],
+            "applied"
+        );
+        assert_eq!(lost.count(), 2);
     }
 }

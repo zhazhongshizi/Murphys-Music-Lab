@@ -86,11 +86,13 @@
           "items": {
             "enum": [
               "songs",
+              "artists",
+              "albums",
               "playlists",
               "videos"
             ]
           },
-          "maxItems": 3,
+          "maxItems": 5,
           "uniqueItems": true
         },
         "libraryKinds": {
@@ -115,11 +117,13 @@
               "playlist.unsubscribe",
               "playlist.addTracks",
               "playlist.removeTracks",
+              "playlist.create",
+              "playlist.delete",
               "favorite.addVideos",
               "favorite.removeVideos"
             ]
           },
-          "maxItems": 8,
+          "maxItems": 10,
           "uniqueItems": true
         },
         "lyrics": {
@@ -289,6 +293,17 @@
         },
         "video": {
           "$ref": "#/$defs/videoPartMetadata"
+        },
+        "artists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artistRef"
+          },
+          "maxItems": 32
+        },
+        "albumId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
         }
       },
       "required": [
@@ -323,6 +338,20 @@
               "creatorKind": {
                 "const": "uploader"
               }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "artists"
+                  ]
+                },
+                {
+                  "required": [
+                    "albumId"
+                  ]
+                }
+              ]
             }
           },
           "else": {
@@ -334,6 +363,390 @@
           }
         }
       ]
+    },
+    "artistRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,19})(?![\\s\\S])"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "artist": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "avatarUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16384
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "avatarUrl",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "album": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 512
+        },
+        "artists": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artistRef"
+          },
+          "maxItems": 32
+        },
+        "publishDate": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16384
+        },
+        "coverUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trackCount": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "artist",
+        "artists",
+        "publishDate",
+        "description",
+        "coverUrl",
+        "trackCount"
+      ],
+      "additionalProperties": false
+    },
+    "albumDetail": {
+      "type": "object",
+      "properties": {
+        "album": {
+          "$ref": "#/$defs/album"
+        },
+        "tracks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          },
+          "maxItems": 1000
+        }
+      },
+      "required": [
+        "album",
+        "tracks"
+      ],
+      "additionalProperties": false
+    },
+    "suggestions": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 20
+        }
+      },
+      "required": [
+        "keyword",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "recommendedPlaylist": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 4096
+        },
+        "coverUrl": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "itemCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000000
+        },
+        "playCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "description",
+        "coverUrl",
+        "itemCount",
+        "playCount"
+      ],
+      "additionalProperties": false
+    },
+    "artistPage": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artist"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "page",
+        "hasMore",
+        "total",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "albumPage": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/album"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "page",
+        "hasMore",
+        "total",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "recommendedPlaylistPage": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/recommendedPlaylist"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "page",
+        "hasMore",
+        "total",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "recommendSongs": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/track"
+          },
+          "maxItems": 100
+        }
+      },
+      "required": [
+        "date",
+        "page",
+        "hasMore",
+        "total",
+        "items"
+      ],
+      "additionalProperties": false
     },
     "video": {
       "type": "object",
@@ -445,12 +858,20 @@
               "playlist.unsubscribe",
               "playlist.addTracks",
               "playlist.removeTracks",
+              "playlist.create",
+              "playlist.delete",
               "favorite.addVideos",
               "favorite.removeVideos"
             ]
           },
-          "maxItems": 8,
+          "maxItems": 10,
           "uniqueItems": true
+        },
+        "subscribed": {
+          "type": "boolean"
+        },
+        "system": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1188,7 +1609,20 @@
               "playback.resolve",
               "library.container",
               "library.verify",
-              "library.likeIds"
+              "library.likeIds",
+              "search.suggest",
+              "search.artists",
+              "search.albums",
+              "artist.detail",
+              "artist.songs",
+              "artist.albums",
+              "album.detail",
+              "discover.newSongs",
+              "recommend.songs",
+              "recommend.playlists",
+              "recommend.personalFm",
+              "library.createPlaylist",
+              "library.deletePlaylist"
             ]
           },
           "maxItems": 64,
@@ -2509,6 +2943,331 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "search.suggest"
+            },
+            "params": {
+              "$ref": "#/$defs/search_suggestParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "search.artists"
+            },
+            "params": {
+              "$ref": "#/$defs/search_artistsParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "search.albums"
+            },
+            "params": {
+              "$ref": "#/$defs/search_albumsParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "artist.detail"
+            },
+            "params": {
+              "$ref": "#/$defs/artist_detailParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "artist.songs"
+            },
+            "params": {
+              "$ref": "#/$defs/artist_songsParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "artist.albums"
+            },
+            "params": {
+              "$ref": "#/$defs/artist_albumsParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "album.detail"
+            },
+            "params": {
+              "$ref": "#/$defs/album_detailParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "discover.newSongs"
+            },
+            "params": {
+              "$ref": "#/$defs/empty"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "recommend.songs"
+            },
+            "params": {
+              "$ref": "#/$defs/empty"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "recommend.playlists"
+            },
+            "params": {
+              "$ref": "#/$defs/recommend_playlistsParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "recommend.personalFm"
+            },
+            "params": {
+              "$ref": "#/$defs/empty"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "library.createPlaylist"
+            },
+            "params": {
+              "$ref": "#/$defs/library_createPlaylistParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "v": {
+              "const": 2
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])"
+            },
+            "method": {
+              "const": "library.deletePlaylist"
+            },
+            "params": {
+              "$ref": "#/$defs/library_deletePlaylistParams"
+            }
+          },
+          "required": [
+            "v",
+            "id",
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -2589,6 +3348,27 @@
             },
             {
               "$ref": "#/$defs/likeIds"
+            },
+            {
+              "$ref": "#/$defs/suggestions"
+            },
+            {
+              "$ref": "#/$defs/artist"
+            },
+            {
+              "$ref": "#/$defs/artistPage"
+            },
+            {
+              "$ref": "#/$defs/albumPage"
+            },
+            {
+              "$ref": "#/$defs/albumDetail"
+            },
+            {
+              "$ref": "#/$defs/recommendSongs"
+            },
+            {
+              "$ref": "#/$defs/recommendedPlaylistPage"
             }
           ]
         },
@@ -2832,6 +3612,38 @@
             "params"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "library.createPlaylist"
+            },
+            "params": {
+              "$ref": "#/$defs/library_createPlaylistParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "method": {
+              "const": "library.deletePlaylist"
+            },
+            "params": {
+              "$ref": "#/$defs/library_deletePlaylistParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -2843,6 +3655,195 @@
       },
       "maxItems": 100000,
       "uniqueItems": true
+    },
+    "search_suggestParams": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "keyword"
+      ],
+      "additionalProperties": false
+    },
+    "search_artistsParams": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "keyword",
+        "page",
+        "pageSize"
+      ],
+      "additionalProperties": false
+    },
+    "search_albumsParams": {
+      "type": "object",
+      "properties": {
+        "keyword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "keyword",
+        "page",
+        "pageSize"
+      ],
+      "additionalProperties": false
+    },
+    "artist_detailParams": {
+      "type": "object",
+      "properties": {
+        "artistId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "artistId"
+      ],
+      "additionalProperties": false
+    },
+    "artist_songsParams": {
+      "type": "object",
+      "properties": {
+        "artistId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "artistId",
+        "page",
+        "pageSize"
+      ],
+      "additionalProperties": false
+    },
+    "artist_albumsParams": {
+      "type": "object",
+      "properties": {
+        "artistId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "artistId",
+        "page",
+        "pageSize"
+      ],
+      "additionalProperties": false
+    },
+    "album_detailParams": {
+      "type": "object",
+      "properties": {
+        "albumId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "albumId"
+      ],
+      "additionalProperties": false
+    },
+    "recommend_playlistsParams": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "page",
+        "pageSize"
+      ],
+      "additionalProperties": false
+    },
+    "library_createPlaylistParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "library_deletePlaylistParams": {
+      "type": "object",
+      "properties": {
+        "containerId": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        }
+      },
+      "required": [
+        "containerId"
+      ],
+      "additionalProperties": false
     }
   }
 }

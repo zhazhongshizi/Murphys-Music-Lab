@@ -3,8 +3,8 @@ import type { CatalogEntity, CatalogEntityPage } from "../../contracts/catalogBr
 import type { CatalogSongPage } from "../../contracts/catalog";
 import type { RecommendationKind } from "../../backend/catalogDiscoveryAdapter";
 import { CatalogDetails, AlbumLink } from "../catalog/CatalogDetails";
-import { DiscoveryTabs, DISCOVERY_TABS } from "../catalog/RecommendationPanel";
-import { useRecommendations } from "../catalog/useRecommendations";
+import { DiscoveryTabs, discoveryTabsFor } from "../catalog/RecommendationPanel";
+import { useRecommendations, type RecommendationSource } from "../catalog/useRecommendations";
 import { Icon } from "../../components/Icon";
 import { DISCOVERY_PAGE_SIZE, type DiscoveryState, type DiscoveryFrame } from "./vendor/discovery-layout";
 import "./discovery-shelf.css";
@@ -12,11 +12,11 @@ import "./discovery-rack.css";
 
 export const DISCOVERY_DOSSIER_EXIT_MS = 480;
 export type DiscoveryHandle = { frame: (frame: DiscoveryFrame) => void };
-type Props = { active: boolean; visible?: boolean; accountKey: string; accessMessage?: string; onClose: () => void; onDeck?: () => void; motionDisabled?: boolean;
+type Props = { source?: RecommendationSource; active: boolean; visible?: boolean; accountKey: string; accessMessage?: string; onClose: () => void; onDeck?: () => void; motionDisabled?: boolean;
   onSceneChange?: (state: DiscoveryState) => void; ref?: Ref<DiscoveryHandle> };
-export function ArchiveDiscovery(props: Props) { return <DiscoveryContent key={props.accountKey} {...props} />; }
+export function ArchiveDiscovery(props: Props) { return <DiscoveryContent key={`${props.source ?? "qqmusic"}:${props.accountKey}`} {...props} />; }
 
-function DiscoveryContent({ active, visible = active, accountKey, accessMessage, onClose, onDeck, motionDisabled = false, onSceneChange, ref }: Props) {
+function DiscoveryContent({ source = "qqmusic", active, visible = active, accountKey, accessMessage, onClose, onDeck, motionDisabled = false, onSceneChange, ref }: Props) {
   const [kind,setKind]=useState<RecommendationKind>("guess"),[visited,setVisited]=useState<RecommendationKind[]>(["guess"]);
   const [entity,setEntity]=useState<CatalogEntity|null>(null),[top,setTop]=useState(166);
   const root=useRef<HTMLElement>(null),header=useRef<HTMLDivElement>(null),origin=useRef<HTMLElement|null>(null);
@@ -48,22 +48,23 @@ function DiscoveryContent({ active, visible = active, accountKey, accessMessage,
       if(event.key==="Escape"&&!event.nativeEvent.isComposing&&!event.defaultPrevented){event.stopPropagation();if(entity)back();else onClose();}
     }}>
     <div className="discovery-rack-heading" ref={header}>
-      <header className="discovery-header"><div><p className="rhine-eyebrow">DISCOVERY / MUSIC ARCHIVE</p><h1>发现音乐</h1></div>
+      <header className="discovery-header"><div><p className="rhine-eyebrow">{source==="netease"?"DISCOVERY / NETEASE CLOUD":"DISCOVERY / MUSIC ARCHIVE"}</p><h1>发现音乐</h1></div>
         <nav aria-label="发现页面导航"><button type="button" onClick={onClose}><Icon name="back" size={16} />返回档案</button>{onDeck&&<button type="button" onClick={onDeck}>进入磁带机 ↗</button>}</nav></header>
-      <div hidden={!!entity || !!accessMessage}><DiscoveryTabs value={kind} includeNewSongs={false} onChange={value=>{const next=value as RecommendationKind;setKind(next);setVisited(v=>v.includes(next)?v:[...v,next]);}} /></div>
+      <div hidden={!!entity || !!accessMessage}><DiscoveryTabs source={source} value={kind} includeNewSongs={false} onChange={value=>{const next=value as RecommendationKind;setKind(next);setVisited(v=>v.includes(next)?v:[...v,next]);}} /></div>
     </div>
     {accessMessage && <div className="discovery-rack-state"><p role="status">{accessMessage}</p></div>}
-    {!accessMessage && visited.map(tab=><RecommendationRack key={tab} kind={tab} accountKey={accountKey} active={active&&!entity&&tab===kind}
+    {!accessMessage && visited.map(tab=><RecommendationRack key={tab} source={source} kind={tab} accountKey={accountKey} active={active&&!entity&&tab===kind}
       hidden={tab!==kind||!!entity} top={top} reduced={motionDisabled} onOpen={open} onDeck={onDeck} onSceneChange={onSceneChange} />)}
     {!accessMessage&&entity&&<div className="discovery-details"><CatalogDetails key={`${entity.kind}:${entity.id}`} entity={entity} onBack={back} onPlayback={onDeck} active={active} /></div>}
   </section>;
 }
 
-function RecommendationRack({kind,accountKey,active,hidden,top,reduced,onOpen,onDeck,onSceneChange}: {
-  kind:RecommendationKind;accountKey:string;active:boolean;hidden:boolean;top:number;reduced:boolean;
+function RecommendationRack({source,kind,accountKey,active,hidden,top,reduced,onOpen,onDeck,onSceneChange}: {
+  source:RecommendationSource;kind:RecommendationKind;accountKey:string;active:boolean;hidden:boolean;top:number;reduced:boolean;
   onOpen:(entity:CatalogEntity)=>void;onDeck?:()=>void;onSceneChange?:(state:DiscoveryState)=>void;
 }) {
-  const {page,error,pageNumber,busy,notice,act,actAll,refresh,goToPage}=useRecommendations({kind,accountKey,active,pageSize:DISCOVERY_PAGE_SIZE});
+  const isNetease=source==="netease";
+  const {page,error,dailyDate,pageNumber,busy,notice,act,actAll,refresh,goToPage}=useRecommendations({source,kind,accountKey,active,pageSize:DISCOVERY_PAGE_SIZE});
   const [selectedId,setSelected]=useState<string|null>(null),[hovered,setHovered]=useState<string|null>(null),[scroll,setScroll]=useState(0);
   const scroller=useRef<HTMLDivElement>(null),dialog=useRef<HTMLElement>(null),trigger=useRef<HTMLElement|null>(null);
   const items=useMemo(()=>!page?[]:kind==="playlists"?(page as CatalogEntityPage).items.filter(e=>e.kind==="playlist").map(playlist=>({id:`playlist:${playlist.id}`,playlist,song:null})):
@@ -77,7 +78,7 @@ function RecommendationRack({kind,accountKey,active,hidden,top,reduced,onOpen,on
     subtitle:item.song?item.song.artist:`${item.playlist!.songCount} 首歌曲`,coverCacheKey:(item.song??item.playlist!).coverCacheKey,
     duration:item.song?.durationMs?`${Math.floor(item.song.durationMs/60000)}:${String(Math.floor(item.song.durationMs/1000)%60).padStart(2,"0")}`:undefined})),[items]);
   const revision=useRef(0),previousPage=useRef(page);if(page&&page!==previousPage.current){previousPage.current=page;revision.current++;}
-  const state=useMemo<DiscoveryState>(()=>({open:true,ready:!!page||!!error,key:`${accountKey}:${kind}:${pageNumber}:${revision.current}`,entries,selected:selected?.id??null,hovered,scroll,top,reduced}),[accountKey,kind,pageNumber,page,error,entries,selected?.id,hovered,scroll,top,reduced]);
+  const state=useMemo<DiscoveryState>(()=>({open:true,ready:!!page||!!error,key:`${source}:${accountKey}:${kind}:${pageNumber}:${revision.current}`,entries,selected:selected?.id??null,hovered,scroll,top,reduced}),[source,accountKey,kind,pageNumber,page,error,entries,selected?.id,hovered,scroll,top,reduced]);
   useEffect(()=>{if(active)onSceneChange?.(state);},[active,state,onSceneChange]);
   useLayoutEffect(()=>{if(!hidden&&scroller.current)scroller.current.scrollTop=scroll;},[hidden,scroll,active]);
   useEffect(()=>{if(selected&&active)dialog.current?.querySelector<HTMLButtonElement>("button")?.focus({preventScroll:true});},[selected?.id,active]);
@@ -91,14 +92,22 @@ function RecommendationRack({kind,accountKey,active,hidden,top,reduced,onOpen,on
   function close(){setSelected(null);setHovered(null);requestAnimationFrame(()=>trigger.current?.focus({preventScroll:true}));}
   async function play(){if(selected?.song&&await act(selected.song,"play"))onDeck?.();}
   async function all(){if(await actAll()&&kind==="radar")onDeck?.();}
-  const label=DISCOVERY_TABS.find(([tab])=>tab===kind)![1];
+  const label=discoveryTabsFor(source).find(([tab])=>tab===kind)![1];
+  const toolbarSummary=isNetease&&kind==="guess"
+    ?`每日推荐${dailyDate?` · ${dailyDate}`:""} · 当前账号`
+    :accountKey.startsWith("authenticated:")?"当前账号":"登录后可获得个人推荐";
+  const bulkLabel=kind==="radar"?(isNetease?"播放私人 FM":"播放雷达推荐"):"全部添加进播放列表中";
+  const bulkTitle=kind==="radar"
+    ?(isNetease?"清空当前播放列表，开启私人 FM 连续播放":"清空当前播放列表，加入全部雷达推荐并播放")
+    :(isNetease?"将全部每日推荐追加到当前播放列表":"将全部猜你喜欢追加到当前播放列表");
+  const selectedSongUnavailable=Boolean(isNetease&&dossier?.item.song&&dossier.item.song.availability.status==="unavailable");
   return <section className="discovery-rack-pane" data-rack-tab={kind} data-scroll={scroll} aria-label={label} hidden={hidden} style={{"--rack-top":`${top}px`} as CSSProperties}
     onKeyDown={event=>{if(event.key==="Escape"&&selected){event.preventDefault();event.stopPropagation();close();}}}>
-    <div className="discovery-toolbar"><p>{accountKey.startsWith("authenticated:")?"当前账号":"登录后可获得个人推荐"}{page&&` · 本页 ${items.length} ${kind==="playlists"?"张歌单":"首"}`}</p>
+    <div className="discovery-toolbar"><p>{toolbarSummary}{page&&` · 本页 ${items.length} ${kind==="playlists"?"张歌单":"首"}`}</p>
       <div className="discovery-toolbar-actions">
         {kind!=="playlists"&&<button type="button" className="discovery-bulk-action" disabled={busy||!active||!items.length}
-          title={kind==="radar"?"清空当前播放列表，加入全部雷达推荐并播放":"将全部猜你喜欢追加到当前播放列表"}
-          onClick={()=>void all()}><Icon name={kind==="radar"?"play":"cassette-add"} size={14}/>{kind==="radar"?"播放雷达推荐":"全部添加进播放列表中"}</button>}
+          title={bulkTitle}
+          onClick={()=>void all()}><Icon name={kind==="radar"?"play":"cassette-add"} size={14}/>{bulkLabel}</button>}
         <button type="button" aria-label="刷新推荐" disabled={busy||!active} onClick={()=>{close();refresh();}}>↻ 刷新推荐</button>
       </div></div>
     <div className="discovery-rack-scroll" ref={scroller} style={{overflowY:selected?"hidden":"auto"}} onScroll={e=>{const phase=e.currentTarget.closest<HTMLElement>("[data-phase]")?.dataset.phase;if(active&&(!phase||phase==="ready"))setScroll(e.currentTarget.scrollTop);}} onClick={e=>{if(selected&&e.target===e.currentTarget)close();}}>
@@ -115,11 +124,11 @@ function RecommendationRack({kind,accountKey,active,hidden,top,reduced,onOpen,on
       if(event.key!=="Tab")return;const buttons=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];const first=buttons[0],last=buttons.at(-1);
       if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
     }}><button className="discovery-close" aria-label="收回磁带" onClick={close}>收回磁带 ×</button>
-      <p className="rhine-eyebrow">{dossier.item.song?"TRACK":"PLAYLIST"} / {String(dossier.index+1).padStart(2,"0")}</p><h2>{(dossier.item.song??dossier.item.playlist!).title}</h2>
+      <p className="rhine-eyebrow">{dossier.item.song?"TRACK":"PLAYLIST"} / {String(dossier.index+1).padStart(2,"0")}</p><h2>{(dossier.item.song??dossier.item.playlist!).title}{selectedSongUnavailable?"（不可播放）":""}</h2>
       {dossier.item.song?<><dl><div><dt>歌手</dt><dd>{dossier.item.song.artists.length?dossier.item.song.artists.map((artist,index)=><Fragment key={`${artist.id}:${index}`}>{index>0&&" / "}{artist.id==="0"?artist.name:<button onClick={()=>onOpen({kind:"artist",...artist})}>{artist.name}</button>}</Fragment>):dossier.item.song.artist}</dd></div>
         <div><dt>专辑</dt><dd><AlbumLink track={dossier.item.song} onOpen={onOpen}/></dd></div><div><dt>时长</dt><dd>{entries.find(e=>e.id===dossier.item.id)?.duration??"时长未知"}</dd></div></dl>
-        <div className="discovery-dossier-actions"><button className="discovery-primary" disabled={busy||!active} onClick={()=>void play()}><Icon name="play" size={16}/>播放</button><div>
-          <button disabled={busy||!active} onClick={()=>void act(dossier.item.song!,"next")}><Icon name="play-next" size={18}/>下一首播放</button><button aria-label="加入队列" disabled={busy||!active} onClick={()=>void act(dossier.item.song!,"enqueue")}>＋ 加入队列</button></div></div></>:
+        <div className="discovery-dossier-actions"><button className="discovery-primary" disabled={busy||!active||selectedSongUnavailable} onClick={()=>void play()}><Icon name="play" size={16}/>播放</button><div>
+          <button disabled={busy||!active||selectedSongUnavailable} onClick={()=>void act(dossier.item.song!,"next")}><Icon name="play-next" size={18}/>下一首播放</button><button aria-label="加入队列" disabled={busy||!active||selectedSongUnavailable} onClick={()=>void act(dossier.item.song!,"enqueue")}>＋ 加入队列</button></div></div></>:
         <><p>{dossier.item.playlist!.songCount} 首歌曲 · {dossier.item.playlist!.listenCount.toLocaleString()} 次播放</p><p className="discovery-description">{dossier.item.playlist!.description}</p><button className="discovery-primary" onClick={()=>onOpen(dossier.item.playlist!)}>查看歌单 ↗</button></>}
       <p className="discovery-notice" role="status">{notice}</p>
     </aside>}

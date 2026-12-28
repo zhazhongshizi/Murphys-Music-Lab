@@ -33,6 +33,7 @@ export class CatalogQueuePlaybackError extends Error {
 
 export function queueTrackFromCatalog(track: CatalogSong): QueueTrack {
   return {
+    ...(track.providerId ? { providerId: track.providerId } : {}),
     id: track.id,
     ...(track.mediaMid ? { mediaMid: track.mediaMid } : {}),
     ...(track.coverCacheKey ? { coverCacheKey: track.coverCacheKey } : {}),

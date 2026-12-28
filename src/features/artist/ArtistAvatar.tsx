@@ -1,22 +1,25 @@
 import { useEffect, useId, useState } from "react";
 
 import { getArtistImage } from "../../backend/coverAdapter";
+import { useListCover } from "../../backend/neteaseThumbnail";
 import type { ArtistDetail, ArtistRef } from "../../contracts/artist";
 
 export interface ArtistAvatarProps {
   readonly artist: ArtistRef | ArtistDetail;
   readonly size?: "hero" | "compact";
+  readonly thumbnail?: boolean;
 }
 
 function placeholderCharacter(name: string): string {
   return Array.from(name.trim())[0] ?? "?";
 }
 
-export function ArtistAvatar({ artist, size = "hero" }: ArtistAvatarProps) {
+export function ArtistAvatar({ artist, size = "hero", thumbnail = size === "compact" }: ArtistAvatarProps) {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const gradientId = `artist-avatar-${useId().replaceAll(":", "")}`;
   const avatarCacheKey = "avatarCacheKey" in artist ? artist.avatarCacheKey : undefined;
+  const { element, imageKey } = useListCover<HTMLDivElement>(avatarCacheKey, thumbnail);
 
   useEffect(() => {
     let active = true;
@@ -24,9 +27,9 @@ export function ArtistAvatar({ artist, size = "hero" }: ArtistAvatarProps) {
     setImageUrl(null);
     setFailed(false);
 
-    if (!avatarCacheKey) return () => { active = false; };
+    if (!imageKey) return () => { active = false; };
 
-    void getArtistImage(avatarCacheKey).then(
+    void getArtistImage(imageKey).then(
       (payload) => {
         if (!active) return;
         try {
@@ -51,11 +54,11 @@ export function ArtistAvatar({ artist, size = "hero" }: ArtistAvatarProps) {
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [avatarCacheKey]);
+  }, [imageKey]);
 
   const className = size === "compact" ? "artist-avatar artist-avatar--compact" : "artist-avatar";
   return (
-    <div aria-label={`${artist.name}头像`} className={className} role="img">
+    <div ref={element} aria-label={`${artist.name}头像`} className={className} role="img">
       {imageUrl && !failed ? (
         <img
           alt=""

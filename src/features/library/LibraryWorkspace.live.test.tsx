@@ -487,15 +487,19 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
     }
     function sources() { return within(screen.getByRole("navigation", { name: "歌单音乐来源" })); }
 
-    it("QQ、网易和B站都在标题下保留同一组按钮，切换不触发播放", async () => {
+    it("QQ、网易和B站在页头保留三个图标，只展开所选来源，切换不触发播放", async () => {
       const user = userEvent.setup();
       openPlaylists();
       await screen.findByRole("heading", { name: "我喜欢" });
-      expect(screen.getByRole("navigation", { name: "歌单音乐来源" }).closest(".catalog-pane")).toContainElement(screen.getByRole("heading", { name: "我的歌单" }));
+      const nav = screen.getByRole("navigation", { name: "歌单音乐来源" });
+      expect(nav.closest("header")).toContainElement(screen.getByRole("heading", { name: "我的歌单" }));
+      expect(nav.textContent).toBe("QQ 音乐");
+      expect(nav.querySelectorAll('button svg[aria-hidden="true"]')).toHaveLength(3);
       for (const [label, id] of [["网易云音乐", "netease"], ["Bilibili", "bilibili"]] as const) {
         await user.click(sources().getByRole("button", { name: label }));
         await screen.findByRole("heading", { name: folder(id).title });
         expect(sources().getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
+        expect(screen.getByRole("navigation", { name: "歌单音乐来源" }).textContent).toBe(label);
         expect(providers.nativeProviderLibraryContainers).toHaveBeenCalledWith(id, "created", 1, 50);
         expect(screen.getAllByRole("navigation", { name: "歌单音乐来源" })).toHaveLength(1);
       }
@@ -511,9 +515,11 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
         providerId: id, state: "disabled", capabilities: constants.capabilities[id as "netease" | "bilibili"],
       } as ProviderSnapshot));
       openPlaylists();
-      await user.click(sources().getByRole("button", { name: "网易云音乐" }));
+      sources().getByRole("button", { name: "网易云音乐" }).focus();
+      await user.keyboard("{Enter}");
       await screen.findByText(/登录此来源后访问曲库/);
-      expect(screen.getByRole("navigation", { name: "歌单音乐来源" }).closest(".catalog-pane")).toBeInTheDocument();
+      expect(screen.getByRole("navigation", { name: "歌单音乐来源" }).closest("header")).toBeInTheDocument();
+      expect(sources().getByRole("button", { name: "网易云音乐" })).toHaveFocus();
       expect(providers.nativeProviderLibraryContainers).not.toHaveBeenCalled();
       await user.click(sources().getByRole("button", { name: "QQ 音乐" }));
       await screen.findByRole("heading", { name: "我的歌单" });
@@ -532,7 +538,7 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
       expect(screen.queryByText(folder("netease").title)).not.toBeInTheDocument();
     });
 
-    it("搜索页内展示相同三来源切换，且在切入各来源时保留在标题下方", async () => {
+    it("搜索页切入各来源时在页头保留相同三来源切换", async () => {
       const user = userEvent.setup();
       render(
         <DesktopProviders>
@@ -552,11 +558,15 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
         await screen.findByRole("heading", { name: expectedHeading });
         expect(searchSources().getByRole("button", { name: label })).toHaveAttribute("aria-pressed", "true");
         expect(screen.getAllByRole("navigation", { name: "搜索音乐来源" })).toHaveLength(1);
-        expect(screen.getByRole("navigation", { name: "搜索音乐来源" }).closest(".catalog-pane")).toBeInTheDocument();
+        expect(screen.getByRole("navigation", { name: "搜索音乐来源" }).closest("header")).toContainElement(
+          screen.getByRole("heading", { name: expectedHeading }),
+        );
       }
 
-      await user.click(searchSources().getByRole("button", { name: "QQ 音乐" }));
+      searchSources().getByRole("button", { name: "QQ 音乐" }).focus();
+      await user.keyboard(" ");
       await screen.findByRole("heading", { name: "搜索音乐" });
+      expect(searchSources().getByRole("button", { name: "QQ 音乐" })).toHaveFocus();
       expect(searchSources().getByRole("button", { name: "QQ 音乐" })).toHaveAttribute("aria-pressed", "true");
       expect(screen.getByRole("navigation", { name: "搜索音乐来源" }).closest(".catalog-pane")).toContainElement(
         screen.getByRole("heading", { name: "搜索音乐" }),
@@ -591,6 +601,8 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
       const user = userEvent.setup();
       openLikes();
       expect((await screen.findAllByText(neteaseSong.title)).length).toBeGreaterThan(0);
+      expect(sources().getAllByRole("button")).toHaveLength(2);
+      expect(screen.getByRole("navigation", { name: "喜欢的音乐来源" }).textContent).toBe("网易云音乐");
       expect(sources().getByRole("button", { name: "网易云音乐" })).toHaveAttribute("aria-pressed", "true");
       expect(providers.nativeProviderLibraryLikes).toHaveBeenCalledWith("netease", 1, 50);
       expect(likedMock).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { thumbnailKey } from "../../backend/neteaseThumbnail";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ArchivePageTransitionContext } from "./ArchivePageTransition";
 import { ArchiveScene } from "./vendor/scene";
@@ -176,7 +177,7 @@ export function ArchiveCanvas({ discovery = null, onDiscoveryFrame, renderer = "
     let alive = true;
     void Promise.allSettled(discovery.entries.map(async entry => {
       if (!entry.coverCacheKey) return;
-      const payload = await (entry.kind === "playlist" ? getPlaylistImage : getCoverImage)(entry.coverCacheKey);
+      const payload = await (entry.kind === "playlist" ? getPlaylistImage : getCoverImage)(thumbnailKey(entry.coverCacheKey));
       const url = URL.createObjectURL(new Blob([new Uint8Array(payload.bytes).buffer], { type: payload.mimeType }));
       try { const image = new Image(); image.src = url; await image.decode(); if (alive) instance.setDiscoveryCover(entry.id,image); }
       finally { URL.revokeObjectURL(url); }
@@ -227,7 +228,7 @@ export function ArchiveCanvas({ discovery = null, onDiscoveryFrame, renderer = "
       if (!item.coverCacheKey) return;
       let image = covers.get(item.coverCacheKey);
       if (!image) {
-        image = getCoverImage(item.coverCacheKey).then(async payload => {
+        image = getCoverImage(thumbnailKey(item.coverCacheKey)).then(async payload => {
           const url = URL.createObjectURL(new Blob([new Uint8Array(payload.bytes).buffer], { type: payload.mimeType }));
           try { const cover = new Image(); cover.src = url; await cover.decode(); return cover; }
           finally { URL.revokeObjectURL(url); }

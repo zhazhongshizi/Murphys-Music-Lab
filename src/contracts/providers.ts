@@ -52,6 +52,48 @@ export type ProviderSnapshot = {
 );
 
 /** Additive DTO for new entrypoints; existing QQ/queue DTOs are unchanged in step 1. */
+export interface ProviderArtistRef {
+  readonly id: string;
+  readonly name: string;
+}
+export interface ProviderArtist {
+  readonly providerId: "netease";
+  readonly id: string;
+  readonly name: string;
+  readonly avatarCacheKey?: string;
+  readonly description: string;
+}
+export interface ProviderAlbum {
+  readonly providerId: "netease";
+  readonly id: string;
+  readonly title: string;
+  readonly artist: string;
+  readonly artists: readonly ProviderArtistRef[];
+  readonly publishDate: string;
+  readonly description: string;
+  readonly coverCacheKey?: string;
+  readonly trackCount: number | null;
+}
+export interface ProviderAlbumDetail {
+  readonly album: ProviderAlbum;
+  readonly tracks: readonly ProviderTrack[];
+}
+export interface ProviderRecommendedPlaylist {
+  readonly providerId: "netease";
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly coverCacheKey?: string;
+  readonly itemCount: number;
+  readonly playCount: number;
+}
+export interface ProviderSuggestions {
+  readonly keyword: string;
+  readonly items: readonly string[];
+}
+export interface ProviderRecommendSongs extends ProviderPage<ProviderTrack> {
+  readonly date: string;
+}
 export interface ProviderTrack extends TrackRef {
   readonly title: string;
   readonly artist: string;
@@ -62,6 +104,10 @@ export interface ProviderTrack extends TrackRef {
   readonly availability: ProviderAvailability;
   /** Required for Bilibili by the runtime schema; absent for music tracks. */
   readonly video?: VideoPartMetadata;
+  /** Present on NetEase music tracks with source artist IDs ("0" when unindexed). */
+  readonly artists?: readonly ProviderArtistRef[];
+  /** Canonical NetEase album ID when known. */
+  readonly albumId?: string;
 }
 /** A browse result, not a playable TrackRef. Resolve parts before queueing. */
 export interface ProviderVideo {
@@ -84,6 +130,10 @@ export interface ProviderContainer {
   readonly description: string;
   readonly itemCount: number;
   readonly allowedActions: readonly ProviderWriteAction[];
+  /** Authoritative subscription status when read via fresh library.container detail. */
+  readonly subscribed?: boolean;
+  /** True for platform-managed system playlists (e.g. NetEase liked playlist) that cannot be deleted. */
+  readonly system?: boolean;
 }
 export interface ProviderPage<T> {
   readonly page: number;
@@ -98,7 +148,9 @@ export interface ProviderWriteReceipt {
 export type ProviderWriteOperation =
   | { readonly kind: "setLiked"; readonly trackId: string; readonly liked: boolean }
   | { readonly kind: "setSubscribed"; readonly containerId: string; readonly subscribed: boolean }
-  | { readonly kind: "addItems" | "removeItems"; readonly containerId: string; readonly trackIds: readonly string[] };
+  | { readonly kind: "addItems" | "removeItems"; readonly containerId: string; readonly trackIds: readonly string[] }
+  | { readonly kind: "createPlaylist"; readonly name: string }
+  | { readonly kind: "deletePlaylist"; readonly containerId: string };
 export interface ProviderWriteRequest {
   readonly providerId: NewProviderId;
   readonly accountId: string;

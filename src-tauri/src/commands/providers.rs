@@ -36,7 +36,14 @@ pub(crate) async fn provider_login(provider_id:OnlineProviderId,state:State<'_,A
 #[tauri::command]
 pub(crate) async fn provider_poll(provider_id:OnlineProviderId,session_id:String,state:State<'_,AppState>)->Result<Value,String> {
     new_provider(provider_id)?;let r=state.registry.clone();let g=r.generation(provider_id).map_err(fault)?;
-    tauri::async_runtime::spawn_blocking(move||r.poll(provider_id,g,&session_id)).await.map_err(|_|"provider_unavailable".to_string())?.map_err(fault)
+    let playback=state.playback_session.clone();
+    let result=tauri::async_runtime::spawn_blocking(move||r.poll(provider_id,g,&session_id)).await.map_err(|_|"provider_unavailable".to_string())?.map_err(fault)?;
+    if result["state"]=="authenticated" {
+        if let Some(p)=&playback {
+            p.cancel_radar_for_provider(provider_id.into());
+        }
+    }
+    Ok(result)
 }
 #[tauri::command]
 pub(crate) async fn provider_cancel(provider_id:OnlineProviderId,session_id:String,state:State<'_,AppState>)->Result<(),String> {

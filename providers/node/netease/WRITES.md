@@ -2,6 +2,12 @@
 
 固定 API Enhanced 4.41.1 / `984cc021b8598cf94c22134f32a8426887fb2de7`，没有升级 Node 或依赖。新增 `like`、`playlist_subscribe`、`playlist_tracks`、`playlist_detail_dynamic` 原始文件均以 SHA-256 进入 [upstream-lock](upstream-lock.json)，沿用 [MIT 许可](upstream/LICENSE)。加载补丁见 [README](README.md)，不修改锁定原文件。接口文档的完整相关章节摘录、原行号、来源路径见 [reference/write-api-docs.txt](reference/write-api-docs.txt)，摘录自身哈希见 [reference-lock](reference-lock.json)。参考文本不参与执行。
 
+## 自建歌单
+
+`library.createPlaylist` 使用锁定的 `playlist_create` 创建普通歌单。比对提交前后的账号歌单列表，成功必须有新的响应 ID、匹配的名称、本人归属和普通歌单标记。回执丢失时同名项不能证明成功。若已收到 ID 但读回失败，保留当前会话的待核对信息，只读核对不再次创建。
+
+`library.deletePlaylist` 使用锁定的 `playlist_delete` 提交单个 ID。用户二次确认后，宿主与 Provider 复核详情和账号歌单列表，两处 specialType 都明确为 0 且确认本人归属才允许删除。写后分页检查全部列表，目标 ID 仍存在、读取不完整或响应未知时不能宣告成功。退出登录会使旧会话失效。
+
 ## 请求与结果
 
 | 方法 | 固定模块 / 上游路径 | 验证目标 |

@@ -17,7 +17,7 @@ import { nativeQueueEnqueueNext, nativeQueuePlay, nativeQueueReplace } from "../
 vi.mock("../../backend/providersAdapter", async original => ({
   ...await original<typeof import("../../backend/providersAdapter")>(),
   nativeProviderStatus: vi.fn(), nativeProviderLogin: vi.fn(), nativeProviderPoll: vi.fn(), nativeProviderCancel: vi.fn(), nativeProviderRestore: vi.fn(), nativeProviderLogout: vi.fn(), nativeProviderCheck: vi.fn(),
-  nativeProviderSearchSongs: vi.fn(), nativeProviderSearchPlaylists: vi.fn(), nativeProviderSearchVideos: vi.fn(), nativeProviderLibraryContainers: vi.fn(), nativeProviderLibraryTracks: vi.fn(), nativeProviderLibraryVideos: vi.fn(), nativeProviderLibraryLikes: vi.fn(), nativeProviderContainer: vi.fn(), nativeProviderResolveVideo: vi.fn(), nativeProviderVideoParts: vi.fn(), nativeProviderEnqueueTracks: vi.fn(), nativeProviderEnqueueVideo: vi.fn(), nativeProviderWrite: vi.fn(),
+  nativeProviderSearchSuggest: vi.fn(), nativeProviderSearchSongs: vi.fn(), nativeProviderSearchArtists: vi.fn(), nativeProviderSearchAlbums: vi.fn(), nativeProviderSearchPlaylists: vi.fn(), nativeProviderSearchVideos: vi.fn(), nativeProviderLibraryContainers: vi.fn(), nativeProviderLibraryTracks: vi.fn(), nativeProviderLibraryVideos: vi.fn(), nativeProviderLibraryLikes: vi.fn(), nativeProviderContainer: vi.fn(), nativeProviderResolveVideo: vi.fn(), nativeProviderVideoParts: vi.fn(), nativeProviderEnqueueTracks: vi.fn(), nativeProviderEnqueueVideo: vi.fn(), nativeProviderWrite: vi.fn(),
 }));
 vi.mock("../player/playerStore", async original => {
   const mod = await original<typeof import("../player/playerStore")>();
@@ -46,7 +46,10 @@ beforeEach(() => {
   vi.mocked(api.nativeProviderContainer).mockImplementation(async id => folder(id));
   vi.mocked(api.nativeProviderLibraryTracks).mockResolvedValue(page([song]));
   vi.mocked(api.nativeProviderLibraryLikes).mockResolvedValue(page([song]));
+  vi.mocked(api.nativeProviderSearchSuggest).mockResolvedValue({ keyword: "", items: [] });
   vi.mocked(api.nativeProviderSearchSongs).mockResolvedValue(page([song]));
+  vi.mocked(api.nativeProviderSearchArtists).mockResolvedValue(page([]));
+  vi.mocked(api.nativeProviderSearchAlbums).mockResolvedValue(page([]));
   vi.mocked(api.nativeProviderSearchPlaylists).mockResolvedValue(page([folder("netease")]));
   vi.mocked(api.nativeProviderLibraryVideos).mockResolvedValue(page([video]));
   vi.mocked(api.nativeProviderSearchVideos).mockResolvedValue(page([video]));
@@ -399,7 +402,8 @@ it("Rhine shares QQ search layout, keeps histories per source and returns to the
   const view = await open("rhine");
   expect(view.container.querySelector(".rhine-search-heading")).not.toBeNull();
   expect(view.container.querySelector(".rhine-search-body .rhine-search-history")).not.toBeNull();
-  expect(within(screen.getByLabelText("搜索类型")).queryByRole("button", { name: "歌手" })).not.toBeInTheDocument();
+  expect(within(screen.getByLabelText("搜索类型")).getByRole("button", { name: "歌手" })).toBeInTheDocument();
+  expect(within(screen.getByLabelText("搜索类型")).getByRole("button", { name: "专辑" })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("搜索关键词"), { target: { value: "网易关键词" } });
   fireEvent.click(screen.getByRole("button", { name: "搜索此来源" }));
   await screen.findByText("网易歌曲");
@@ -408,6 +412,7 @@ it("Rhine shares QQ search layout, keeps histories per source and returns to the
   expect(localStorage.getItem("qqmusic_search_history_v1")).toBeNull();
   fireEvent.click(within(screen.getByLabelText("音乐来源")).getByRole("button", { name: "Bilibili" }));
   await screen.findByLabelText("搜索关键词");
+  expect(within(screen.getByLabelText("搜索类型")).queryByRole("button", { name: "歌手" })).not.toBeInTheDocument();
   expect(screen.queryByText("网易关键词", { selector: ".search-history button" })).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("搜索关键词"), { target: { value: "视频关键词" } });
   fireEvent.click(screen.getByRole("button", { name: "搜索此来源" }));

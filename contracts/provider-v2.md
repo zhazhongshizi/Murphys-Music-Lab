@@ -1,5 +1,7 @@
 # 多 Provider 契约 v2（3a 宿主边界）
 
+网易云 QQ 对齐增量（A1–C1）：网易新增只读方法 `search.suggest`、`search.artists`、`search.albums`、`artist.detail`、`artist.songs`、`artist.albums`、`album.detail`、`discover.newSongs`、`recommend.songs`、`recommend.playlists`、`recommend.personalFm`，以及受控写方法 `library.createPlaylist`、`library.deletePlaylist`（均支持 `library.verify` 只读核对）。网易能力表新增 `searchKinds: ["artists", "albums"]` 与 `writeActions: ["playlist.create", "playlist.delete"]`。规范实体身份新增 `netease:artist:<id>` 与 `netease:album:<id>`；歌曲投影可选携带 `artists`（含来源 ID，未建主页署名用 `"0"`）与 `albumId`；推荐歌单独立为 `recommendedPlaylist` DTO，不将推荐结果一律标为已收藏；新鲜 `library.container` 详情补充可选 `subscribed` 与 `system` 标志，系统歌单（`specialType != 0`）与非自建歌单严格排除 `playlist.delete`。本机书签兼容旧 QQ 裸 ID 并按音源前缀区分 `netease:artist:*` / `netease:album:*`。
+
 3d 增量：网易开启 setLiked/setSubscribed/addItems/removeItems，B站仅开启 addItems/removeItems；握手方法、capabilities 和新鲜详情 allowedActions 同步。QQ v1 与 SQL schema 12 不变。
 
 桌面公开 `provider_write({request})` 和 `provider_verify_write({request})` 使用 `ProviderWriteRequest={providerId,accountId,operation}`。operation 严格区分 setLiked(trackId,liked)、setSubscribed(containerId,subscribed)、addItems/removeItems(containerId,trackIds)，输入最多100，身份须同来源；拒绝未知字段。accountId 为公开目标账号，generation 仅由宿主接收时捕获。B站分 P 输入归并为 RawWriteItem video/bvid，网易为 song/songId。`provider_read` 仍为显式只读白名单，新命令不注册 Remote。

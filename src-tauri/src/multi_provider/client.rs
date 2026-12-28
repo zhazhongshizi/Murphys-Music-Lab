@@ -140,6 +140,8 @@ impl Registration {
                 "searchKinds",
                 vec![
                     ("songs", "search.songs"),
+                    ("artists", "search.artists"),
+                    ("albums", "search.albums"),
                     ("playlists", "search.playlists"),
                     ("videos", "search.videos"),
                 ],
@@ -153,6 +155,8 @@ impl Registration {
                     ("playlist.unsubscribe", "library.setSubscribed"),
                     ("playlist.addTracks", "library.addItems"),
                     ("playlist.removeTracks", "library.removeItems"),
+                    ("playlist.create", "library.createPlaylist"),
+                    ("playlist.delete", "library.deletePlaylist"),
                     ("favorite.addVideos", "library.addItems"),
                     ("favorite.removeVideos", "library.removeItems"),
                 ],

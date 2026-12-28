@@ -320,7 +320,7 @@ pub fn request(
 ) -> Result<Value, Error> {
     if method=="library.verify" {
         let m=params["method"].as_str().ok_or(Error::Schema)?;
-        if !["library.setLiked","library.setSubscribed","library.addItems","library.removeItems"].contains(&m)
+        if !["library.setLiked","library.setSubscribed","library.addItems","library.removeItems","library.createPlaylist","library.deletePlaylist"].contains(&m)
             || !constants()["methods"][m]["providers"].as_array().is_some_and(|ps|ps.contains(&json!(name(provider)))) { return Err(Error::Context); }
     }
     let spec = &constants()["methods"][method];
@@ -379,6 +379,15 @@ pub fn response(
             }
         }
         if method == "song.detail" && v["result"]["ref"]["songId"] != params["songId"] {
+            return Err(Error::Context);
+        }
+        if method == "artist.detail" && v["result"]["id"] != params["artistId"] {
+            return Err(Error::Context);
+        }
+        if method == "album.detail" && v["result"]["album"]["id"] != params["albumId"] {
+            return Err(Error::Context);
+        }
+        if method == "search.suggest" && v["result"]["keyword"] != params["keyword"] {
             return Err(Error::Context);
         }
         if method == "video.parts"

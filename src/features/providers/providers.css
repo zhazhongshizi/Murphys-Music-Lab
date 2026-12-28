@@ -627,3 +627,25 @@
 .provider-search-stack .search-history {
   margin-top: 2px;
 }
+
+.provider-detail-overlay {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.provider-rhine-detail-overlay {
+  pointer-events: auto;
+}
+
+.provider-rhine-detail-overlay .discovery-details {
+  position: absolute;
+  inset: 48px 28px 65px;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+/* Keep the mounted list's scroll position without occupying a grid cell. */
+.provider-workspace[data-variant][hidden] {
+  display: none;
+}

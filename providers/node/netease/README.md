@@ -13,10 +13,22 @@ Stages 3b–3d read/playback and controlled cloud writes for NetEase Cloud Music
 - **License**: MIT (`providers/node/netease/upstream/LICENSE`)
 - **Integrity Manifest**: `providers/node/netease/upstream-lock.json`
 
-The original 19 files plus four 3d modules (23 files total) are vendored under `upstream/` and locked in `upstream-lock.json`:
+The 34 original upstream files and the local CommonJS package shim (35 files total) are vendored under `upstream/` and locked in `upstream-lock.json`:
 
 - `LICENSE`
 - `package.json`
+- `module/album.js`
+- `module/artist_album.js`
+- `module/artist_desc.js`
+- `module/artist_detail.js`
+- `module/artist_songs.js`
+- `module/personal_fm.js`
+- `module/personalized.js`
+- `module/playlist_create.js`
+- `module/playlist_delete.js`
+- `module/recommend_songs.js`
+- `module/search_suggest_pc.js`
+- `module/top_song.js`
 - `module/cloudsearch.js`
 - `module/likelist.js`
 - `module/login_qr_check.js`
@@ -39,7 +51,7 @@ The original 19 files plus four 3d modules (23 files total) are vendored under `
 - `util/crypto.js`
 - `util/zstd.js`
 
-`module/login_refresh.js` is intentionally omitted in Stages 3b–3d because `auth.credential.refresh` is not declared or invoked; startup credential recovery uses a single `auth.credential.restore` attempt validated via `login_status`. If the saved credential has expired during startup recovery (`login_status` returning `301`/`401`/`20004` or missing `account`/`profile` -> `credential_invalid`) or expires during subsequent `auth.credential.check` / read / playback calls, `Lifecycle::fail(generation, ErrorCode::CredentialInvalid)` (`src-tauri/src/multi_provider/lifecycle.rs:190-202`) stops the subprocess and transitions the snapshot to `PublicStatus::Disabled { error: Some(ErrorCode::CredentialInvalid), retry_after_ms: None }` (`state: "disabled", error: "credential_invalid"`, `src/contracts/providers.ts:51`), mapped to UI copy `"登录已失效，请重新扫码"` (`src/contracts/providerErrors.ts:8`), without silent background refresh loops; the user re-authenticates via QR scan (`auth.qr.start` / `auth.qr.poll`).
+`module/login_refresh.js` does not support QR login cookies (4.41.1 public/docs/home.md, line 385), so `auth.credential.refresh` is not declared or invoked; startup credential recovery uses a single `auth.credential.restore` attempt validated via `login_status`. If the saved credential has expired during startup recovery (`login_status` returning `301`/`401`/`20004` or missing `account`/`profile` -> `credential_invalid`) or expires during subsequent `auth.credential.check` / read / playback calls, `Lifecycle::fail(generation, ErrorCode::CredentialInvalid)` (`src-tauri/src/multi_provider/lifecycle.rs:190-202`) stops the subprocess and transitions the snapshot to `PublicStatus::Disabled { error: Some(ErrorCode::CredentialInvalid), retry_after_ms: None }` (`state: "disabled", error: "credential_invalid"`, `src/contracts/providers.ts:51`), mapped to UI copy `"登录已失效，请重新扫码"` (`src/contracts/providerErrors.ts:8`), without silent background refresh loops; the user re-authenticates via QR scan (`auth.qr.start` / `auth.qr.poll`).
 
 ## 2. Deterministic Load-Time Patches (`upstream-loader.mjs`)
 

@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_COMMANDS,
   ProviderAdapterError,
+  nativeProviderAlbumDetail,
+  nativeProviderArtistAlbums,
+  nativeProviderArtistDetail,
+  nativeProviderArtistSongs,
   nativeProviderCancel,
+  nativeProviderContainer,
+  nativeProviderDiscoverNewSongs,
   nativeProviderEnqueueTrack,
   nativeProviderEnqueueTracks,
   nativeProviderEnqueueVideo,
@@ -11,12 +17,19 @@ import {
   nativeProviderLibraryTracks,
   nativeProviderLogin,
   nativeProviderLogout,
+  nativeProviderPersonalFm,
   nativeProviderPoll,
+  nativeProviderRecommendPlaylists,
+  nativeProviderRecommendSongs,
   nativeProviderRestore,
+  nativeProviderSearchAlbums,
+  nativeProviderSearchArtists,
   nativeProviderSearchPlaylists,
   nativeProviderSearchSongs,
+  nativeProviderSearchSuggest,
   nativeProviderSongDetail,
   nativeProviderStatus,
+  nativeProviderWrite,
   parseProviderContainer,
   parseProviderContainerPage,
   parseProviderQrImage,
@@ -24,6 +37,7 @@ import {
   parseProviderSnapshot,
   parseProviderTrack,
   parseProviderTrackPage,
+  parseProviderWriteRequest,
   providerTrackToQueueTrack,
 } from "./providersAdapter";
 import { parseQueueTrack, QueueAdapterError } from "./nativeQueueAdapter";
@@ -371,5 +385,134 @@ describe("multi-provider stage 3b adapter", () => {
       upstreamCode: "media_unavailable",
     });
     expect(invokeMock.mock.calls.some(([command]) => command === "queue_enqueue_many")).toBe(false);
+  });
+
+  it("parses and invokes A1-C1 NetEase read and playlist create/delete IPC boundaries", async () => {
+    const richTrack = {
+      ...NETEASE_TRACK,
+      artists: [{ id: "netease:artist:2116", name: "陈奕迅" }],
+      albumId: "netease:album:137142551",
+    };
+    expect(parseProviderTrack(richTrack)).toEqual(richTrack);
+    const queueTrack = providerTrackToQueueTrack(richTrack);
+    expect("artists" in queueTrack).toBe(false);
+    expect("albumId" in queueTrack).toBe(false);
+
+    const artist = {
+      providerId: "netease",
+      id: "netease:artist:2116",
+      name: "陈奕迅",
+      description: "简介",
+      avatarCacheKey: "ne_avatar_2116",
+    } as const;
+    const album = {
+      providerId: "netease",
+      id: "netease:album:137142551",
+      title: "孤勇者",
+      artist: "陈奕迅",
+      artists: [{ id: "netease:artist:2116", name: "陈奕迅" }],
+      publishDate: "2021-11-08",
+      description: "单曲",
+      trackCount: 1,
+      coverCacheKey: "ne_album_137142551",
+    } as const;
+    const recPlaylist = {
+      providerId: "netease",
+      id: "netease:playlist:9001",
+      title: "每日编辑精选",
+      description: "推荐语",
+      itemCount: 30,
+      playCount: 120000,
+      coverCacheKey: "ne_pl_9001",
+    } as const;
+
+    invokeMock.mockResolvedValueOnce({ keyword: "孤勇", items: ["孤勇者", "孤勇者 live"] });
+    expect(await nativeProviderSearchSuggest("netease", "孤勇")).toEqual({
+      keyword: "孤勇",
+      items: ["孤勇者", "孤勇者 live"],
+    });
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [artist] });
+    expect((await nativeProviderSearchArtists("netease", "陈奕迅", 1, 20)).items).toEqual([artist]);
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [album] });
+    expect((await nativeProviderSearchAlbums("netease", "孤勇者", 1, 20)).items).toEqual([album]);
+
+    invokeMock.mockResolvedValueOnce(artist);
+    expect(await nativeProviderArtistDetail("netease", artist.id)).toEqual(artist);
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [richTrack] });
+    expect((await nativeProviderArtistSongs("netease", artist.id, 1, 30)).items).toEqual([richTrack]);
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [album] });
+    expect((await nativeProviderArtistAlbums("netease", artist.id, 1, 20)).items).toEqual([album]);
+
+    invokeMock.mockResolvedValueOnce({ album, tracks: [richTrack] });
+    expect(await nativeProviderAlbumDetail("netease", album.id)).toEqual({ album, tracks: [richTrack] });
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [richTrack] });
+    expect((await nativeProviderDiscoverNewSongs("netease")).items).toEqual([richTrack]);
+
+    invokeMock.mockResolvedValueOnce({ date: "2026-12-28", page: 1, hasMore: false, total: 1, items: [richTrack] });
+    expect(await nativeProviderRecommendSongs("netease")).toEqual({
+      date: "2026-12-28",
+      page: 1,
+      hasMore: false,
+      total: 1,
+      items: [richTrack],
+    });
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: false, total: 1, items: [recPlaylist] });
+    expect((await nativeProviderRecommendPlaylists("netease", 1, 20)).items).toEqual([recPlaylist]);
+
+    invokeMock.mockResolvedValueOnce({ page: 1, hasMore: true, total: null, items: [richTrack] });
+    expect((await nativeProviderPersonalFm("netease")).items).toEqual([richTrack]);
+
+    const foreignContainer = {
+      ...NETEASE_CONTAINER,
+      id: "netease:playlist:9001",
+      ownership: "collected",
+      owner: { providerId: "netease", id: "999" },
+      subscribed: false,
+      allowedActions: ["playlist.subscribe", "playlist.unsubscribe"],
+    } as const;
+    invokeMock.mockResolvedValueOnce(foreignContainer);
+    expect(await nativeProviderContainer("netease", foreignContainer.id)).toEqual(foreignContainer);
+
+    const systemContainer = { ...NETEASE_CONTAINER, system: true } as const;
+    expect(parseProviderContainer(systemContainer).system).toBe(true);
+
+    const createReq = parseProviderWriteRequest({
+      providerId: "netease",
+      accountId: "123456",
+      operation: { kind: "createPlaylist", name: "  夜航歌单  " },
+    });
+    expect(createReq.operation).toEqual({ kind: "createPlaylist", name: "夜航歌单" });
+    expect(() =>
+      parseProviderWriteRequest({
+        providerId: "netease",
+        accountId: "123456",
+        operation: { kind: "createPlaylist", name: "   " },
+      }),
+    ).toThrow(ProviderAdapterError);
+
+    const deleteReq = parseProviderWriteRequest({
+      providerId: "netease",
+      accountId: "123456",
+      operation: { kind: "deletePlaylist", containerId: "netease:playlist:9002" },
+    });
+    invokeMock.mockResolvedValueOnce({ status: "verificationPending", affectedCount: null });
+    expect(await nativeProviderWrite(deleteReq)).toEqual({
+      status: "verificationPending",
+      affectedCount: null,
+    });
+    await expect(nativeProviderWrite(deleteReq)).rejects.toMatchObject({
+      upstreamCode: "outcome_unknown",
+    });
+    invokeMock.mockResolvedValueOnce({ status: "applied", affectedCount: null });
+    expect(await nativeProviderWrite(deleteReq, true)).toEqual({
+      status: "applied",
+      affectedCount: null,
+    });
   });
 });

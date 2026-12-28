@@ -3,10 +3,14 @@ import { useEffect, useRef, useState } from "react";
 
 import type { LibrarySection } from "../../app/uiModes";
 import { getPlaylistSongs } from "../../backend/catalogAdapter";
+import { nativeProviderDiscoverNewSongs } from "../../backend/providersAdapter";
+import { providerSessionRevision } from "../../backend/providerSessions";
 import { ProviderLibraryActions } from "./ProviderLibraryActions";
+import { ALL_SOURCES, CatalogSourceSwitch, MUSIC_SOURCES, type SourceGesture } from "./CatalogSourceSwitch";
 import { DeckPlaylistAction } from "../rhine/DeckPlaylistAction";
 import { useDesktopProviders } from "../providers/DesktopProviders";
 import { ProviderWorkspace } from "../providers/ProviderWorkspace";
+import { catalogSongFromProviderTrack, formatNeteaseError } from "../providers/providerCatalogBridge";
 import { trackProvider } from "../../contracts/providerIdentity";
 import {
   addSongsToPlaylist,
@@ -118,6 +122,7 @@ function isTauriRuntime() {
 }
 
 function qualityLabel(track: CatalogSong) {
+  if (track.providerId === "netease" && track.availability.status === "unknown") return "待播放校验";
   const quality = track.qualityCandidates.find((candidate) => candidate.available)?.quality;
   if (quality === "flac") return "FLAC";
   if (quality === "320k") return "MP3 320k";
@@ -203,21 +208,43 @@ export default function LibraryWorkspace({
   const likePendingIds = usePlayerSelector(snapshot => snapshot.likePendingIds);
   const [section, setSection] = useState<LibrarySection>(initialSection);
   const [chosenLikedSource, setChosenLikedSource] = useState<"qqmusic" | "netease" | null>(null);
+  const [chosenDiscoverSource, setChosenDiscoverSource] = useState<"qqmusic" | "netease" | null>(null);
   const likedSource = chosenLikedSource ?? (
     browseSource === "netease" || (!authRecovering && authSnapshot.state !== "authenticated" && snapshots.netease?.state === "ready")
       ? "netease" : "qqmusic"
   );
-  const catalogSource = !remote && section === "liked" ? likedSource : browseSource;
+  const discoverSource: "qqmusic" | "netease" = remote
+    ? "qqmusic"
+    : chosenDiscoverSource ?? (browseSource === "netease" ? "netease" : "qqmusic");
+  const catalogSource = !remote && section === "liked"
+    ? likedSource
+    : !remote && section === "discover"
+      ? discoverSource
+      : browseSource;
   const providerSection = section === "playlists" || section === "search" || section === "liked";
   const providerBrowseActive = !remote && providerSection && (catalogSource === "netease" || catalogSource === "bilibili");
-  const qqBrowseActive = remote || catalogSource === "qqmusic" || !providerSection;
+  const neteaseDiscoverActive = !remote && section === "discover" && discoverSource === "netease";
+  const qqBrowseActive = remote || (!neteaseDiscoverActive && (catalogSource === "qqmusic" || !providerSection));
   const [query, setQuery] = useState("");
   const [searchType, setSearchType] = useState<CatalogSearchType>("songs");
   const [discoveryTab, setDiscoveryTab] = useState<DiscoveryTab>("newSongs");
+  const [neteaseNewSongs, setNeteaseNewSongs] = useState<
+    | { readonly state: "idle" }
+    | { readonly state: "loading" }
+    | { readonly state: "error"; readonly message: string }
+    | { readonly state: "ready"; readonly items: readonly CatalogSong[] }
+  >({ state: "idle" });
+  const [neteaseNewSongsRetry, setNeteaseNewSongsRetry] = useState(0);
+  const neteaseStatus = snapshots.netease;
+  const neteaseReady = neteaseStatus?.state === "ready";
+  const neteaseAccountKey = neteaseReady
+    ? `authenticated:${neteaseStatus.account.id}:${providerSessionRevision("netease")}`
+    : `guest:${neteaseStatus?.state ?? "disabled"}`;
   const accountKey = `${authSnapshot.state}:${authSnapshot.state === "authenticated" ? authSnapshot.account?.musicId ?? "guest" : "guest"}:${authRecovering}`;
   const onlineAccessMessage = liveAccountRuntime && qqBrowseActive && (section === "discover" || section === "search")
     ? catalogAccessMessage(authSnapshot, authRecovering) : undefined;
-  const recommendationsOpen = qqBrowseActive && section === "discover" && !query.trim() && discoveryTab !== "newSongs";
+  const recommendationsOpen = (qqBrowseActive && section === "discover" && !query.trim() && discoveryTab !== "newSongs")
+    || (neteaseDiscoverActive && neteaseReady && discoveryTab !== "newSongs");
   const [remotePage, setRemotePage] = useState(1);
   useEffect(() => { setRemotePage(1); }, [section, query, searchType]);
   const [selectedId, setSelectedId] = useState(currentTrack?.id ?? FIXTURE_TRACKS[0]?.id ?? "");
@@ -266,8 +293,35 @@ export default function LibraryWorkspace({
     setSection(initialSection);
     setPlaylistDetail({ state: "idle" });
     setOpenedEntity(null);
-    if (initialSection === "search") searchRef.current?.focus();
+    setChosenDiscoverSource(null);
+    if (initialSection === "search" && !document.activeElement?.closest(".catalog-source-switch")) {
+      searchRef.current?.focus();
+    }
   }, [initialSection, browseSource]);
+
+  useEffect(() => {
+    if (!neteaseDiscoverActive || discoveryTab !== "newSongs") return;
+    if (!neteaseReady) {
+      setNeteaseNewSongs({ state: "idle" });
+      return;
+    }
+    const revision = providerSessionRevision("netease");
+    let active = true;
+    setNeteaseNewSongs({ state: "loading" });
+    void nativeProviderDiscoverNewSongs("netease").then(
+      (page) => {
+        if (!active || revision !== providerSessionRevision("netease")) return;
+        const items = page.items.map(catalogSongFromProviderTrack);
+        setNeteaseNewSongs({ state: "ready", items });
+        setSelectedId((current) => (items.some((track) => track.id === current) ? current : (items[0]?.id ?? "")));
+      },
+      (error) => {
+        if (!active || revision !== providerSessionRevision("netease")) return;
+        setNeteaseNewSongs({ state: "error", message: formatNeteaseError(error, "新歌暂时不可用") });
+      },
+    );
+    return () => { active = false; };
+  }, [neteaseDiscoverActive, discoveryTab, neteaseReady, neteaseAccountKey, neteaseNewSongsRetry]);
 
   useEffect(() => {
     if (section !== "playlists") setPlaylistDetail({ state: "idle" });
@@ -313,7 +367,11 @@ export default function LibraryWorkspace({
 
   const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
   let visibleTracks: CatalogDisplayTrack[];
-  if (liveCatalog.state === "preview") {
+  if (neteaseDiscoverActive) {
+    visibleTracks = neteaseNewSongs.state === "ready"
+      ? neteaseNewSongs.items.map((track) => ({ source: "live", track }))
+      : [];
+  } else if (liveCatalog.state === "preview") {
     let previewTracks = section === "liked"
       ? FIXTURE_TRACKS.filter((track) => likedIds.includes(track.id))
       : FIXTURE_TRACKS;
@@ -349,28 +407,33 @@ export default function LibraryWorkspace({
     ? createdPlaylistsState.page.items
     : [];
   const activeArtist = openedEntity;
-  const likedNavigation = !remote && section === "liked" ? (
-    <nav className="catalog-type-tabs" aria-label="喜欢的音乐来源">
-      {(["qqmusic", "netease"] as const).map(id => (
-        <button key={id} type="button" aria-pressed={likedSource === id} onClick={() => {
-          setChosenLikedSource(id);
-          setQuery("");
-          setOpenedEntity(null);
-        }}>{id === "qqmusic" ? "QQ 音乐" : "网易云音乐"}</button>
-      ))}
-    </nav>
+  const sourceGesture = useRef<SourceGesture | null>(null);
+  const sourceNavigation = remote ? null : section === "liked" || section === "discover" ? (
+    <CatalogSourceSwitch
+      gesture={sourceGesture}
+      label={section === "liked" ? "喜欢的音乐来源" : "发现音乐来源"}
+      sources={MUSIC_SOURCES}
+      value={section === "liked" ? likedSource : discoverSource}
+      onSelect={id => {
+        if (section === "liked") setChosenLikedSource(id);
+        else setChosenDiscoverSource(id);
+        setQuery("");
+        setOpenedEntity(null);
+      }}
+    />
+  ) : section === "playlists" || section === "search" ? (
+    <CatalogSourceSwitch
+      gesture={sourceGesture}
+      label={section === "playlists" ? "歌单音乐来源" : "搜索音乐来源"}
+      sources={ALL_SOURCES}
+      value={browseSource === "local" ? "qqmusic" : browseSource}
+      onSelect={id => {
+        selectSource(id);
+        setQuery("");
+        setOpenedEntity(null);
+      }}
+    />
   ) : null;
-  const sourceNavigation = !remote && (section === "playlists" || section === "search") ? (
-    <nav className="catalog-type-tabs" aria-label={section === "playlists" ? "歌单音乐来源" : "搜索音乐来源"}>
-      {(["qqmusic", "netease", "bilibili"] as const).map(id => (
-        <button key={id} type="button" aria-pressed={browseSource === id} onClick={() => {
-          selectSource(id);
-          setQuery("");
-          setOpenedEntity(null);
-        }}>{id === "qqmusic" ? "QQ 音乐" : id === "netease" ? "网易云音乐" : "Bilibili"}</button>
-      ))}
-    </nav>
-  ) : likedNavigation;
 
   function openArtist(artist: ArtistRef) {
     setOpenedEntity({ kind: "artist", ...artist });
@@ -548,8 +611,8 @@ export default function LibraryWorkspace({
           ))}
         </nav>
         <div className="library-sidebar__foot">
-          <span>{section === "history" ? "本机播放记录" : providerBrowseActive ? "多平台只读与受控曲库" : liveCatalog.state === "preview" ? "本地预览" : "真实只读目录"}</span>
-          <strong>{section === "history" ? "LOCAL / HISTORY" : providerBrowseActive && catalogSource === "netease" ? "NETEASE / CLOUD" : providerBrowseActive && catalogSource === "bilibili" ? "BILIBILI / VIDEO" : liveCatalog.state === "preview" ? "FIXTURE / 01" : "QQ / LIVE"}</strong>
+          <span>{section === "history" ? "本机播放记录" : providerBrowseActive || neteaseDiscoverActive ? "多平台只读与受控曲库" : liveCatalog.state === "preview" ? "本地预览" : "真实只读目录"}</span>
+          <strong>{section === "history" ? "LOCAL / HISTORY" : (providerBrowseActive || neteaseDiscoverActive) && catalogSource === "netease" ? "NETEASE / CLOUD" : providerBrowseActive && catalogSource === "bilibili" ? "BILIBILI / VIDEO" : liveCatalog.state === "preview" ? "FIXTURE / 01" : "QQ / LIVE"}</strong>
         </div>
       </aside>
 
@@ -579,9 +642,12 @@ export default function LibraryWorkspace({
           <div>
             <span className="section-label">RECORD CATALOG</span>
             <h1>{playlistDetail.state !== "idle" ? playlistDetail.playlist.title : heading.title}</h1>
+            {sourceNavigation}
             <p>{playlistDetail.state !== "idle"
               ? `${playlistDetail.playlist.songCount} 首歌曲 · QQ 音乐实时歌单`
-              : liveCatalog.state === "preview" && section !== "playlists" && section !== "organizer" ? "本地界面预览 · 5 首编辑精选" : heading.subtitle}</p>
+              : neteaseDiscoverActive
+                ? "新歌、每日推荐、私人 FM 与推荐歌单"
+                : liveCatalog.state === "preview" && section !== "playlists" && section !== "organizer" ? "本地界面预览 · 5 首编辑精选" : heading.subtitle}</p>
           </div>
           {playlistDetail.state !== "idle" || (!remote && canInspect) ? (
             <div className="playlist-detail__actions">
@@ -607,9 +673,7 @@ export default function LibraryWorkspace({
           ) : null}
         </header>
 
-        {sourceNavigation}
-
-        {section !== "playlists" && section !== "organizer" && !(remote && section === "liked") ?
+        {section !== "playlists" && section !== "organizer" && !(remote && section === "liked") && !neteaseDiscoverActive ?
           section === "discover" || section === "search" ? <CatalogSearchInput value={query}
             onChange={setQuery} inputRef={searchRef} active={!authRecovering && !onlineAccessMessage}
             onSubmit={value => { setQuery(value); setRemotePage(1); rememberSearch(value, searchType); }} /> :
@@ -619,22 +683,40 @@ export default function LibraryWorkspace({
             {query && <button aria-label="清空搜索" type="button" onClick={() => setQuery("")}><Icon name="close" size={16} /></button>}
           </label> : null}
 
-        {section === "discover" && !query.trim() && <DiscoveryTabs value={discoveryTab} onChange={setDiscoveryTab} />}
+        {section === "discover" && (neteaseDiscoverActive ? neteaseReady : !query.trim()) && <DiscoveryTabs source={neteaseDiscoverActive ? "netease" : "qqmusic"} value={discoveryTab} onChange={setDiscoveryTab} />}
         {section === "liked" && liveAccountRuntime && !authRecovering && authSnapshot.state === "authenticated" ?
           <button className="text-button" type="button" onClick={() => { void playerActions.syncAccountLikes(); setLikedRetry(value => value + 1); }}>重新核对喜欢状态</button> : null}
 
-        {(section === "search" || (section === "discover" && query.trim())) && <SearchTypeTabs value={searchType} onChange={setSearchType} />}
+        {!neteaseDiscoverActive && (section === "search" || (section === "discover" && query.trim())) && <SearchTypeTabs value={searchType} onChange={setSearchType} />}
         {section === "search" && <SearchHistory onSelect={entry=>{setQuery(entry.query);setSearchType(entry.type);setRemotePage(1);rememberSearch(entry.query,entry.type);}} />}
-        {!onlineAccessMessage && (section === "search" || (section === "discover" && query.trim())) && searchType !== "songs" ? <CatalogEntityResults kind={searchType} keyword={query} page={remotePage} onPageChange={setRemotePage} onOpen={setOpenedEntity} /> : section === "organizer" ? (
+        {!neteaseDiscoverActive && !onlineAccessMessage && (section === "search" || (section === "discover" && query.trim())) && searchType !== "songs" ? <CatalogEntityResults kind={searchType} keyword={query} page={remotePage} onPageChange={setRemotePage} onOpen={setOpenedEntity} /> : section === "organizer" ? (
           <div className="organizer-note">
             <span className="organizer-note__rule" />
             <p><strong>先看变化，再决定是否执行。</strong>计划绑定当前账号与歌单快照；超时只读回核对，绝不盲目重复写入。</p>
           </div>
         ) : null}
 
-        {onlineAccessMessage ? <div role="status" className="catalog-empty"><p>{onlineAccessMessage}</p><span>登录恢复完成后会自动读取在线目录；本地音乐和历史仍可浏览。</span></div> : recommendationsOpen ? <RecommendationPanel key={`${accountKey}:${discoveryTab}`}
-          kind={discoveryTab as "guess" | "radar" | "playlists"} accountKey={accountKey}
-          active={!authRecovering} onOpen={setOpenedEntity} /> : section === "organizer" ? (
+        {neteaseDiscoverActive && !neteaseReady ? (
+          <div role="status" className="catalog-empty">
+            <p>{neteaseStatus?.state === "restoring" ? "正在恢复网易云音乐账号…" : "请先登录网易云音乐后浏览发现音乐"}</p>
+            <span>登录后可查看网易云音乐新歌、每日推荐、私人 FM 与推荐歌单。</span>
+            {onAccount ? <button className="text-button text-button--primary" type="button" onClick={() => { selectSource("netease"); onAccount(); }}>打开网易云账号</button> : null}
+          </div>
+        ) : onlineAccessMessage ? <div role="status" className="catalog-empty"><p>{onlineAccessMessage}</p><span>登录恢复完成后会自动读取在线目录；本地音乐和历史仍可浏览。</span></div> : recommendationsOpen ? <RecommendationPanel
+          key={`${neteaseDiscoverActive ? `netease:${neteaseAccountKey}` : accountKey}:${discoveryTab}`}
+          source={neteaseDiscoverActive ? "netease" : "qqmusic"}
+          kind={discoveryTab as "guess" | "radar" | "playlists"}
+          accountKey={neteaseDiscoverActive ? neteaseAccountKey : accountKey}
+          active={neteaseDiscoverActive ? neteaseReady : !authRecovering}
+          onOpen={setOpenedEntity} /> : neteaseDiscoverActive && neteaseNewSongs.state === "loading" ? (
+          <div aria-live="polite" className="catalog-empty"><p>正在读取网易云新歌</p><span>返回后只保留规范化歌曲信息。</span></div>
+        ) : neteaseDiscoverActive && neteaseNewSongs.state === "error" ? (
+          <div role="alert" className="catalog-empty">
+            <p>{neteaseNewSongs.message}</p>
+            <span>请检查登录与网络后手动重试。</span>
+            <button className="text-button text-button--primary" type="button" onClick={() => setNeteaseNewSongsRetry(v => v + 1)}>重新读取新歌</button>
+          </div>
+        ) : section === "organizer" ? (
           createdPlaylistsState.state === "preview" ? (
             <OrganizerPanel playlists={[]} previewRuntime />
           ) : liveAccountRuntime && authRecovering ? (
@@ -834,12 +916,13 @@ export default function LibraryWorkspace({
                   const track = displayTrack(value);
                   const artworkTrack = value.source === "preview" ? value.track : liveArtworkTrack(value.track);
                   const active = currentTrack?.id === track.id;
-                  return (
+                    const unavailable = neteaseDiscoverActive && value.source === "live" && value.track.availability.status === "unavailable";
+                    return (
                     <tr
                       className={active ? "catalog-table__active" : undefined}
                       key={track.id}
                       onDoubleClick={(e) => {
-                        if ((e.target as HTMLElement).closest("button:not(.catalog-table__title), a, input")) return;
+                        if (unavailable || (e.target as HTMLElement).closest("button:not(.catalog-table__title), a, input")) return;
                         setSelectedId(track.id);
                         if (value.source === "preview") playerActions.playTrack(value.track.id);
                         else void updateNativeQueue(value.track, true);
@@ -852,6 +935,7 @@ export default function LibraryWorkspace({
                             type="button"
                             className="icon-button icon-button--quiet catalog-table__quick-play"
                             aria-label={`立即播放 ${track.title}`}
+                            disabled={unavailable}
                             onClick={(e) => {
                               e.stopPropagation();
                               setSelectedId(track.id);
@@ -865,7 +949,7 @@ export default function LibraryWorkspace({
                       </td>
                       <td><AlbumArtwork compact track={artworkTrack} /></td>
                       <td><button className="catalog-table__title" onClick={() => { setSelectedId(track.id); inspector.openInspector(); }} type="button"><strong>{track.title}</strong><small>{track.identifier}</small></button>{remote && value.source === "live" && value.track.albumId ? <small className="remote-song-album"><AlbumLink track={value.track} onOpen={setOpenedEntity} /></small> : null}</td>
-                      <td>{value.source === "live" ? <ArtistLinks artists={value.track.artists} onOpenArtist={openArtist} /> : track.artist}</td><td><AlbumLink track={track} onOpen={setOpenedEntity} /></td><td><span className="quality-tag">{track.quality}</span></td><td className="catalog-table__duration"><div className="catalog-duration-actions">{value.source === "live" ? <TrackRowActions className="catalog-row-quick-actions" title={track.title} variant="compact" stopPropagation onNext={() => void playNext(value.track)} onEnqueue={() => void updateNativeQueue(value.track, false)} /> : null}<span>{formatDuration(track.durationMs)}</span></div></td>
+                      <td>{value.source === "live" ? <ArtistLinks artists={value.track.artists} onOpenArtist={openArtist} /> : track.artist}</td><td><AlbumLink track={track} onOpen={setOpenedEntity} /></td><td><span className="quality-tag">{track.quality}</span></td><td className="catalog-table__duration"><div className="catalog-duration-actions">{value.source === "live" ? <TrackRowActions className="catalog-row-quick-actions" title={track.title} variant="compact" disabled={unavailable} stopPropagation onNext={() => void playNext(value.track)} onEnqueue={() => void updateNativeQueue(value.track, false)} /> : null}<span>{formatDuration(track.durationMs)}</span></div></td>
                     </tr>
                   );
                 })}
@@ -878,7 +962,7 @@ export default function LibraryWorkspace({
             <span>{liveCatalog.state === "idle" && !["discover", "search"].includes(section) ? "账号曲库将在登录验收后开放；这里不会显示伪造内容。" : "换一个歌名、歌手或专辑试试。"}</span>
           </div>
         )}
-        {liveCatalog.state === "ready" && (section === "search" || query.trim() || (remote && section === "liked")) ? <div className="remote-pagination"><button className="text-button" disabled={remotePage === 1} onClick={() => setRemotePage(p => p - 1)}>上一页</button><span>第 {remotePage} 页</span><button className="text-button" disabled={!liveCatalog.page.hasMore || remotePage >= 100} onClick={() => setRemotePage(p => p + 1)}>下一页</button></div> : null}
+        {!neteaseDiscoverActive && liveCatalog.state === "ready" && (section === "search" || query.trim() || (remote && section === "liked")) ? <div className="remote-pagination"><button className="text-button" disabled={remotePage === 1} onClick={() => setRemotePage(p => p - 1)}>上一页</button><span>第 {remotePage} 页</span><button className="text-button" disabled={!liveCatalog.page.hasMore || remotePage >= 100} onClick={() => setRemotePage(p => p + 1)}>下一页</button></div> : null}
         {!inspectorMounted && queueNotice ? <p aria-live="polite" className="playlist-songs__notice">{queueNotice}</p> : null}
         {!inspectorMounted && !(section === "playlists" && playlistDetail.state === "idle") && libraryNotice ? <p aria-live="polite" className="playlist-songs__notice">{libraryNotice}</p> : null}
       </section>
@@ -906,11 +990,11 @@ export default function LibraryWorkspace({
             <>
               <div className="catalog-inspector__play-actions">
                 <Tooltip content="下一首播放">
-                  <button aria-label={`下一首播放 ${selectedTrack.track.title}`} className="text-button play-next-button" onClick={() => void playNext(selectedTrack.track)} type="button"><Icon name="play-next" size={20} /></button>
+                  <button aria-label={`下一首播放 ${selectedTrack.track.title}`} className="text-button play-next-button" disabled={selectedTrack.track.availability.status === "unavailable"} onClick={() => void playNext(selectedTrack.track)} type="button"><Icon name="play-next" size={20} /></button>
                 </Tooltip>
-                <button className="text-button text-button--primary catalog-inspector__play" onClick={() => void updateNativeQueue(selectedTrack.track, true)} type="button"><Icon name="play" size={17} />{remote ? "在电脑播放" : "立即播放"}</button>
+                <button className="text-button text-button--primary catalog-inspector__play" disabled={selectedTrack.track.availability.status === "unavailable"} onClick={() => void updateNativeQueue(selectedTrack.track, true)} type="button"><Icon name="play" size={17} />{remote ? "在电脑播放" : "立即播放"}</button>
               </div>
-              <button className="text-button" onClick={() => void updateNativeQueue(selectedTrack.track, false)} type="button"><Icon name="queue" size={17} />{remote ? "加入电脑队列" : "加入本地队列"}</button>
+              <button className="text-button" disabled={selectedTrack.track.availability.status === "unavailable"} onClick={() => void updateNativeQueue(selectedTrack.track, false)} type="button"><Icon name="queue" size={17} />{remote ? "加入电脑队列" : "加入本地队列"}</button>
               {trackProvider(selectedTrack.track.id) === "qqmusic" && <button className="text-button" disabled={likePendingIds?.includes(selectedTrack.track.id)} aria-pressed={section === "liked" || likedIds.includes(selectedTrack.track.id)} onClick={() => void handleLiveLike(selectedTrack.track)} type="button"><Icon name="heart" size={17} />{section === "liked" || likedIds.includes(selectedTrack.track.id) ? "取消喜欢" : "喜欢"}</button>}
               {!remote && trackProvider(selectedTrack.track.id) === "qqmusic" && (section !== "playlists" || createdPlaylists.length === 0) ? (
                 <DeckPlaylistAction

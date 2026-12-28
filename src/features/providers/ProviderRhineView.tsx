@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type {
   NewProviderId,
   ProviderCapabilities,
@@ -10,6 +11,7 @@ import type {
   ProviderWriteRequest,
 } from "../../contracts/providers";
 import { Icon } from "../../components/Icon";
+import { ArtistAvatar } from "../artist/ArtistAvatar";
 import { CatalogSearchInput } from "../catalog/CatalogSearchInput";
 import { ProviderLibraryActions } from "../library/ProviderLibraryActions";
 import { SearchHistoryList } from "../library/searchHistory";
@@ -20,6 +22,7 @@ import { SongCover } from "../rhine/SongCover";
 import { SOURCE_LABELS } from "./DesktopProviders";
 import { ProviderPlaylistDetail } from "./ProviderPlaylistDetail";
 import { SourceBadge } from "./SourceBadge";
+import { catalogEntityFromProviderAlbum, catalogEntityFromProviderArtist } from "./providerCatalogBridge";
 import {
   MAX_SEARCH_SELECT_ALL,
   formatProviderAvailability,
@@ -69,6 +72,7 @@ export function ProviderRhineEmptyView({
 }
 
 export interface ProviderRhineViewProps {
+  readonly hidden?: boolean;
   readonly id: NewProviderId;
   readonly status: Extract<ProviderSnapshot, { state: "ready" }>;
   readonly caps: ProviderCapabilities;
@@ -115,6 +119,8 @@ export interface ProviderRhineViewProps {
   readonly safeContainerIdx: number;
   readonly activeContainer: ProviderContainer | null;
   readonly searchHistoryEntries: readonly { query: string; type: ProviderSearchKind }[];
+  readonly suggestionKey: string;
+  readonly fetchSuggestions?: (keyword: string, generation: number) => Promise<{ readonly keyword: string; readonly items: readonly string[] }>;
   readonly formatDuration: (milliseconds: number) => string;
   readonly onClearSearchHistory: () => void;
   readonly onArchive?: () => void;
@@ -126,6 +132,7 @@ export interface ProviderRhineViewProps {
   readonly onFilterResultPageChange: (nextPage: number) => void;
   readonly onSetContainerIdx: (index: number) => void;
   readonly onOpenContainer: (row: ProviderContainer) => void;
+  readonly onOpenEntity: (entity: CatalogEntity) => void;
   readonly onResolveLinkInput: () => void;
   readonly onHandleBack: () => void;
   readonly onDetailPageChange: (nextPage: number) => void;
@@ -147,6 +154,7 @@ export interface ProviderRhineViewProps {
 
 export function ProviderRhineView(props: ProviderRhineViewProps) {
   const {
+    hidden = false,
     id,
     status,
     caps,
@@ -193,6 +201,8 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
     safeContainerIdx,
     activeContainer,
     searchHistoryEntries,
+    suggestionKey,
+    fetchSuggestions,
     formatDuration,
     onClearSearchHistory,
     onArchive,
@@ -204,6 +214,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
     onFilterResultPageChange,
     onSetContainerIdx,
     onOpenContainer,
+    onOpenEntity,
     onResolveLinkInput,
     onHandleBack,
     onDetailPageChange,
@@ -225,7 +236,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
 
   if (container || video) {
     return (
-      <section className="provider-workspace provider-workspace--rhine" data-variant="rhine" data-rhine-view="detail" aria-label={`${SOURCE_LABELS[id]}曲库`}>
+      <section hidden={hidden} className="provider-workspace provider-workspace--rhine" data-variant="rhine" data-rhine-view="detail" aria-label={`${SOURCE_LABELS[id]}曲库`}>
         <ProviderPlaylistDetail
           key={video?.bvid ?? container!.id}
           id={id}
@@ -246,6 +257,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
           onRefresh={onDetailRefresh}
           onCheck={onCheck}
           onClear={onClearSelection}
+          onOpenEntity={onOpenEntity}
           onEnqueue={(tracks, play, next) => {
             if (play && tracks[0]) onActiveTrackIdChange(tracks[0].id);
             onEnqueue(tracks, play, next);
@@ -267,7 +279,10 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
             container && id === "netease" && container.allowedActions.some(action => action === "playlist.subscribe" || action === "playlist.unsubscribe") ? (
               <RhinePlaylistSelection>
                 {([true, false] as const)
-                  .filter(subscribed => container.allowedActions.includes(subscribed ? "playlist.subscribe" : "playlist.unsubscribe"))
+                  .filter(subscribed =>
+                    container.allowedActions.includes(subscribed ? "playlist.subscribe" : "playlist.unsubscribe") &&
+                    (container.subscribed === undefined || container.subscribed !== subscribed),
+                  )
                   .map(subscribed => (
                     <button
                       key={String(subscribed)}
@@ -291,8 +306,10 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
     );
   }
 
+  const isSearchTab = ["songs", "artists", "albums", "playlists", "videos"].includes(tab);
   return (
     <section
+      hidden={hidden}
       className="provider-workspace provider-workspace--rhine"
       data-variant="rhine"
       data-rhine-view={isRhineShelf ? "shelf" : isRhineDetail ? "detail" : "search"}
@@ -364,13 +381,16 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
             }}
           />
           <div className="provider-search-forms">
-            {["songs", "playlists", "videos"].includes(tab) && (
+            {isSearchTab && (
               <form className="rhine-search-form" onSubmit={event => { event.preventDefault(); onSubmitSearch(input); }}>
                 <CatalogSearchInput
                   autoFocus
-                  suggestions={false}
+                  active={!hidden}
+                  suggestions={id === "netease" && Boolean(fetchSuggestions)}
+                  fetchSuggestions={fetchSuggestions}
+                  suggestionKey={suggestionKey}
                   label="搜索关键词"
-                  placeholder={tab === "playlists" ? "搜索歌单" : tab === "videos" ? "搜索视频标题或 UP 主" : "搜索歌曲、歌手或专辑名"}
+                  placeholder={tab === "artists" ? "搜索歌手" : tab === "albums" ? "搜索专辑" : tab === "playlists" ? "搜索歌单" : tab === "videos" ? "搜索视频标题或 UP 主" : "搜索歌曲、歌手或专辑名"}
                   value={input}
                   onChange={onInputChange}
                   onSubmit={value => onSubmitSearch(value)}
@@ -404,7 +424,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
             )}
           </div>
           <div className="catalog-type-tabs" aria-label="搜索类型">
-            {tabs.filter(t => ["songs", "playlists", "videos", "likes"].includes(t)).map(t => (
+            {tabs.filter(t => ["songs", "artists", "albums", "playlists", "videos", "likes"].includes(t)).map(t => (
               <button
                 key={t}
                 type="button"
@@ -414,7 +434,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                   else onNavigate(t);
                 }}
               >
-                {t === "songs" ? "歌曲" : t === "playlists" ? "歌单" : t === "videos" ? "视频" : tabLabels[t]}
+                {t === "songs" ? "歌曲" : t === "artists" ? "歌手" : t === "albums" ? "专辑" : t === "playlists" ? "歌单" : t === "videos" ? "视频" : tabLabels[t]}
               </button>
             ))}
           </div>
@@ -422,14 +442,14 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
             history={
               <SearchHistoryList
                 entries={searchHistoryEntries.filter(entry => tabs.includes(entry.type))}
-                labels={{ songs: "歌曲", playlists: "歌单", videos: "视频" }}
+                labels={{ songs: "歌曲", artists: "歌手", albums: "专辑", playlists: "歌单", videos: "视频" }}
                 onSelect={entry => onSubmitSearch(entry.query, entry.type)}
                 onClear={onClearSearchHistory}
               />
             }
           >
             <div className="rhine-search-summary">
-              <h2>{tab === "songs" ? "歌曲" : tab === "playlists" ? "歌单" : tab === "videos" ? "视频" : tabLabels[tab]}</h2>
+              <h2>{tab === "songs" ? "歌曲" : tab === "artists" ? "歌手" : tab === "albums" ? "专辑" : tab === "playlists" ? "歌单" : tab === "videos" ? "视频" : tabLabels[tab]}</h2>
               {query && <span>“{query}”{result?.total != null ? " · 共 " + result.total + " 项" : ""}</span>}
             </div>
 
@@ -547,7 +567,44 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                                 {entry.row.title} <SourceBadge track={entry.row} />
                               </strong>
                               <small>
-                                {entry.row.creatorKind === "uploader" ? "UP" : "艺人"}：{entry.row.artist} · {entry.row.album} · {formatDuration(entry.row.durationMs)} ·{" "}
+                                {entry.row.creatorKind === "uploader"
+                                  ? `UP：${entry.row.artist}`
+                                  : id === "netease" && entry.row.artists?.length
+                                    ? <>艺人：{entry.row.artists.map((artist, artistIndex) => (
+                                        <span key={`${artist.id}:${artistIndex}`}>
+                                          {artistIndex > 0 ? " / " : null}
+                                          {artist.id === "0" ? artist.name : (
+                                            <button
+                                              type="button"
+                                              className="catalog-table__artist"
+                                              aria-label={`查看歌手 ${artist.name}`}
+                                              onClick={() => onOpenEntity({ kind: "artist", id: artist.id, name: artist.name })}
+                                            >
+                                              {artist.name}
+                                            </button>
+                                          )}
+                                        </span>
+                                      ))}</>
+                                    : `艺人：${entry.row.artist}`} ·{" "}
+                                {id === "netease" && entry.row.albumId ? (
+                                  <button
+                                    type="button"
+                                    className="catalog-table__artist"
+                                    aria-label={`查看专辑 ${entry.row.album}`}
+                                    onClick={() =>
+                                      onOpenEntity({
+                                        kind: "album",
+                                        id: entry.row.albumId!,
+                                        title: entry.row.album,
+                                        publishDate: "",
+                                        description: "",
+                                        ...(entry.row.coverCacheKey ? { coverCacheKey: entry.row.coverCacheKey } : {}),
+                                      })
+                                    }
+                                  >
+                                    {entry.row.album}
+                                  </button>
+                                ) : entry.row.album} · {formatDuration(entry.row.durationMs)} ·{" "}
                                 {formatProviderAvailability(id, entry.row.availability)}
                               </small>
                             </span>
@@ -591,6 +648,36 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                               variant="rhine"
                               iconOnly
                             />
+                          </span>
+                        </>
+                      ) : entry.kind === "artist" ? (
+                        <>
+                          <div className="rhine-song-info">
+                            <ArtistAvatar size="compact" artist={entry.row} />
+                            <span className="rhine-song-text">
+                              <strong>{entry.row.name}</strong>
+                              <small>网易云歌手 · 查看热门歌曲与专辑</small>
+                            </span>
+                          </div>
+                          <span className="rhine-song-actions provider-rhine-actions">
+                            <button type="button" className="rhine-action-pill" onClick={() => onOpenEntity(catalogEntityFromProviderArtist(entry.row))}>
+                              查看歌手 ↗
+                            </button>
+                          </span>
+                        </>
+                      ) : entry.kind === "album" ? (
+                        <>
+                          <div className="rhine-song-info">
+                            <SongCover cacheKey={entry.row.coverCacheKey} title={entry.row.title} />
+                            <span className="rhine-song-text">
+                              <strong>{entry.row.title}</strong>
+                              <small>{[entry.row.artist, entry.row.publishDate].filter(Boolean).join(" · ") || "网易云专辑"}</small>
+                            </span>
+                          </div>
+                          <span className="rhine-song-actions provider-rhine-actions">
+                            <button type="button" className="rhine-action-pill" onClick={() => onOpenEntity(catalogEntityFromProviderAlbum(entry.row))}>
+                              查看专辑 ↗
+                            </button>
                           </span>
                         </>
                       ) : entry.kind === "container" ? (

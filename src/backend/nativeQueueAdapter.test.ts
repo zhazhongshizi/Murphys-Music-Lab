@@ -4,6 +4,7 @@ import {
   QUEUE_COMMANDS,
   QueueAdapterError,
   nativePlaybackChangeQuality,
+  nativeStartNeteaseFm,
   nativeStartRadar,
   nativeQueueMove,
   nativeQueuePreviewNext,
@@ -54,6 +55,31 @@ describe("native queue adapter", () => {
     const seed = { items: [TRACK], sourcePage: 2, hasMore: true };
     expect(await nativeStartRadar(seed)).toEqual(session);
     expect(invokeMock).toHaveBeenCalledWith("radar_start", seed);
+  });
+  it("starts NetEase Personal FM with NetEase-only seed and rejects cross-source tracks", async () => {
+    const neteaseTrack = {
+      providerId: "netease" as const,
+      id: "netease:track:1901371647",
+      title: "孤勇者",
+      artist: "陈奕迅",
+      album: "孤勇者",
+      durationMs: 256_000,
+    };
+    const neteaseSession = {
+      mode: "sequence",
+      requestedQuality: "320k",
+      queue: { generation: 4, selectedIndex: 0, items: [neteaseTrack] },
+      player: { ...PLAYER, currentTrack: { providerId: "netease", id: neteaseTrack.id, title: neteaseTrack.title, artist: neteaseTrack.artist } },
+    };
+    invokeMock.mockResolvedValueOnce(neteaseSession);
+    expect(await nativeStartNeteaseFm({ items: [neteaseTrack] })).toEqual(neteaseSession);
+    expect(invokeMock).toHaveBeenCalledWith("netease_fm_start", { items: [neteaseTrack] });
+
+    invokeMock.mockResolvedValueOnce(neteaseSession);
+    expect(await nativeStartNeteaseFm({ items: [] })).toEqual(neteaseSession);
+    expect(invokeMock).toHaveBeenCalledWith("netease_fm_start", { items: [] });
+
+    await expect(nativeStartNeteaseFm({ items: [TRACK] })).rejects.toBeInstanceOf(QueueAdapterError);
   });
   it("accepts only the typed skip notice and keeps incremental snapshots compatible", () => {
     const session = { mode: "sequence", requestedQuality: "320k", queue: null, player: PLAYER,

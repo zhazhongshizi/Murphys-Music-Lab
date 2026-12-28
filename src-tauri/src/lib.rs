@@ -907,6 +907,23 @@ fn public_queue_error(error: QueueError) -> PublicError {
 fn public_radar_error(error: playback_session::RadarError) -> PublicError {
     match error {
         playback_session::RadarError::Catalog(error) => public_catalog_error(error),
+        playback_session::RadarError::Provider(error) => {
+            use multi_provider::{protocol::Error as ProviderError, ErrorCode};
+            let kind = match error {
+                ProviderError::Upstream(
+                    ErrorCode::AuthenticationRequired | ErrorCode::CredentialInvalid,
+                )
+                | ProviderError::Stale => PublicErrorKind::AuthenticationRequired,
+                ProviderError::Upstream(ErrorCode::NetworkUnavailable | ErrorCode::RateLimited)
+                | ProviderError::Timeout => PublicErrorKind::NetworkUnavailable,
+                ProviderError::Upstream(ErrorCode::UpstreamSchemaChanged)
+                | ProviderError::Schema
+                | ProviderError::Frame => PublicErrorKind::UpstreamSchemaChanged,
+                ProviderError::Context => PublicErrorKind::InvalidRequest,
+                _ => PublicErrorKind::ProviderUnavailable,
+            };
+            PublicError::new(kind, Operation::CatalogRead)
+        }
         playback_session::RadarError::Session(error) => public_session_error(error),
         playback_session::RadarError::Empty => public_catalog_error(CatalogError::Unavailable),
     }
@@ -1294,6 +1311,7 @@ pub fn run() {
             commands::playback::queue_enqueue,
             commands::playback::queue_enqueue_many,
             commands::playback::radar_start,
+            commands::playback::netease_fm_start,
             commands::playback::queue_enqueue_next,
             commands::playback::playback_set_mv_lyric_offset,
             commands::settings::settings_set_mv_fallback_enabled,

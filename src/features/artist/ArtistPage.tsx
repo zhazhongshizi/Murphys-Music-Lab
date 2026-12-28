@@ -1,9 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 
 import { getArtistDetail, getArtistSongs } from "../../backend/artistAdapter";
+import {
+  ProviderAdapterError,
+  nativeProviderArtistDetail,
+  nativeProviderArtistSongs,
+} from "../../backend/providersAdapter";
+import { providerSessionRevision } from "../../backend/providerSessions";
 import { Icon } from "../../components/Icon";
 import type { ArtistDetail, ArtistRef } from "../../contracts/artist";
 import type { CatalogSong, CatalogSongPage } from "../../contracts/catalog";
+import { catalogSongFromProviderTrack, formatNeteaseError } from "../providers/providerCatalogBridge";
 import {
   CatalogQueuePlaybackError,
   enqueueAndPlayCatalogTrack,
@@ -25,7 +32,7 @@ const ARTWORK_ACCENTS = ["#789575", "#9f9878", "#61858b", "#8c765e", "#72847c"] 
 type ArtistPageState =
   | { readonly kind: "loading" }
   | { readonly kind: "notFound" }
-  | { readonly kind: "error" }
+  | { readonly kind: "error"; readonly message?: string }
   | { readonly kind: "ready"; readonly page: CatalogSongPage };
 
 interface ArtistPageProps {
@@ -44,6 +51,7 @@ function formatDuration(milliseconds: number): string {
 }
 
 function qualityLabel(track: CatalogSong): string {
+  if (track.providerId === "netease" && track.availability.status === "unknown") return "待播放校验";
   const quality = track.qualityCandidates.find((candidate) => candidate.available)?.quality;
   if (quality === "flac") return "FLAC";
   if (quality === "320k") return "MP3 320k";
@@ -71,6 +79,7 @@ function artistRefsFor(track: CatalogSong): readonly ArtistRef[] {
 }
 
 export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialTab = "songs", onTabChange }: ArtistPageProps) {
+  const isNetease = artist.id.startsWith("netease:artist:");
   const currentTrack = usePlayerSelector(getCurrentTrack);
   const [tab, setTab] = useState<"songs" | "albums">(initialTab);
   const [detail, setDetail] = useState<ArtistDetail>(artist);
@@ -80,21 +89,55 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
   const [notice, setNotice] = useState("");
   const generationRef = useRef(0);
 
+  async function fetchArtistSongsPage(pageNumber: number, generation: number): Promise<CatalogSongPage> {
+    if (!isNetease) {
+      return getArtistSongs(artist.id, generation, pageNumber, ARTIST_PAGE_SIZE);
+    }
+    const page = await nativeProviderArtistSongs("netease", artist.id, pageNumber, ARTIST_PAGE_SIZE);
+    return {
+      generation,
+      page: page.page,
+      hasMore: page.hasMore,
+      ...(page.total !== null ? { total: page.total } : {}),
+      warningCount: 0,
+      items: page.items.map(catalogSongFromProviderTrack),
+    };
+  }
+
   useEffect(() => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    const neteaseRevision = isNetease ? providerSessionRevision("netease") : null;
     let active = true;
     setDetail(artist);
     setState({ kind: "loading" });
     setBatchMode(null);
     setNotice("");
 
-    const detailRequest = getArtistDetail(artist.id);
-    const songsRequest = getArtistSongs(artist.id, generation, 1, ARTIST_PAGE_SIZE);
+    const detailRequest: Promise<ArtistDetail | null> = isNetease
+      ? nativeProviderArtistDetail("netease", artist.id)
+          .then(result => ({
+            id: result.id,
+            name: result.name,
+            description: result.description,
+            ...(result.avatarCacheKey ? { avatarCacheKey: result.avatarCacheKey } : {}),
+          }))
+          .catch(error => {
+            if (error instanceof ProviderAdapterError && error.upstreamCode === "media_unavailable") {
+              return null;
+            }
+            throw error;
+          })
+      : getArtistDetail(artist.id);
+    const songsRequest = fetchArtistSongsPage(1, generation);
     void Promise.allSettled([detailRequest, songsRequest]).then(([detailResult, songsResult]) => {
       if (!active || generation !== generationRef.current) return;
+      if (neteaseRevision !== null && neteaseRevision !== providerSessionRevision("netease")) return;
       if (detailResult.status === "rejected") {
-        setState({ kind: "error" });
+        setState({
+          kind: "error",
+          message: isNetease ? formatNeteaseError(detailResult.reason, "歌手页面暂时不可用") : undefined,
+        });
         return;
       }
       if (detailResult.value === null) {
@@ -103,7 +146,10 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
       }
       if (songsResult.status === "rejected") {
         setDetail(detailResult.value);
-        setState({ kind: "error" });
+        setState({
+          kind: "error",
+          message: isNetease ? formatNeteaseError(songsResult.reason, "歌手歌曲暂时不可用") : undefined,
+        });
         return;
       }
       setDetail(detailResult.value);
@@ -111,24 +157,35 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
     });
 
     return () => { active = false; generationRef.current++; };
-  }, [artist.id, artist.name, retryToken]);
+  }, [artist.id, artist.name, isNetease, retryToken]);
 
   async function openPage(pageNumber: number) {
     if (pageNumber < 1 || state.kind !== "ready") return;
     const generation = generationRef.current + 1;
     generationRef.current = generation;
+    const neteaseRevision = isNetease ? providerSessionRevision("netease") : null;
     setState({ kind: "loading" });
     setNotice("");
     try {
-      const page = await getArtistSongs(artist.id, generation, pageNumber, ARTIST_PAGE_SIZE);
+      const page = await fetchArtistSongsPage(pageNumber, generation);
       if (generation !== generationRef.current) return;
+      if (neteaseRevision !== null && neteaseRevision !== providerSessionRevision("netease")) return;
       setState({ kind: "ready", page });
-    } catch {
-      if (generation === generationRef.current) setState({ kind: "error" });
+    } catch (error) {
+      if (generation === generationRef.current) {
+        setState({
+          kind: "error",
+          message: isNetease ? formatNeteaseError(error, "歌手歌曲暂时不可用") : undefined,
+        });
+      }
     }
   }
 
   async function playOne(track: CatalogSong) {
+    if (track.availability.status === "unavailable") {
+      setNotice("该歌曲当前不可播放");
+      return;
+    }
     setNotice("");
     try {
       await enqueueAndPlayCatalogTrack(track);
@@ -140,8 +197,13 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
   async function playCollection(mode: "preserve" | "shuffle") {
     if (batchMode || state.kind !== "ready") return;
     const generation = generationRef.current;
+    const neteaseRevision = isNetease ? providerSessionRevision("netease") : null;
+    const isCurrent = () =>
+      generation === generationRef.current &&
+      (neteaseRevision === null || neteaseRevision === providerSessionRevision("netease"));
     const firstPage = state.page.page === 1 ? state.page : null;
     const songs: CatalogSong[] = [];
+    let skippedUnavailable = 0;
     const seen = new Set<string>();
     let pageNumber = 1;
     let hasMore = true;
@@ -149,14 +211,18 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
     setNotice("正在读取歌手歌曲…");
     try {
       while (hasMore && pageNumber <= MAX_BATCH_PAGES && songs.length < MAX_BATCH_SONGS) {
-        if (generation !== generationRef.current) return;
+        if (!isCurrent()) return;
         const page = pageNumber === 1 && firstPage
           ? firstPage
-          : await getArtistSongs(artist.id, generation, pageNumber, ARTIST_PAGE_SIZE);
-        if (generation !== generationRef.current) return;
+          : await fetchArtistSongsPage(pageNumber, generation);
+        if (!isCurrent()) return;
         for (const song of page.items) {
           if (!seen.has(song.id)) {
             seen.add(song.id);
+            if (isNetease && song.availability.status === "unavailable") {
+              skippedUnavailable += 1;
+              continue;
+            }
             songs.push(song);
             if (songs.length >= MAX_BATCH_SONGS) break;
           }
@@ -168,16 +234,19 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
         setNotice("这个歌手暂时没有可播放的歌曲");
         return;
       }
-      if (generation !== generationRef.current) return;
-      const result = await replaceAndPlayCatalogTracks(songs, mode, () => generation === generationRef.current);
-      if (!result || generation !== generationRef.current) return;
+      if (!isCurrent()) return;
+      const result = await replaceAndPlayCatalogTracks(songs, mode, isCurrent);
+      if (!result || !isCurrent()) return;
+      const skippedText = skippedUnavailable > 0 ? `（已跳过 ${skippedUnavailable} 首不可播放歌曲）` : "";
       setNotice(hasMore || result.truncated
-        ? `已按队列上限载入前 ${songs.length} 首并开始播放`
-        : `已载入 ${songs.length} 首并开始播放`);
+        ? `已按队列上限载入前 ${songs.length} 首并开始播放${skippedText}`
+        : `已载入 ${songs.length} 首并开始播放${skippedText}`);
     } catch (error) {
-      setNotice(error instanceof CatalogQueuePlaybackError && error.queueReplaced
-        ? "队列已更新，但播放启动失败；原因显示在底部播放器"
-        : "批量播放失败；现有本地队列未改变");
+      if (isCurrent()) {
+        setNotice(error instanceof CatalogQueuePlaybackError && error.queueReplaced
+          ? "队列已更新，但播放启动失败；原因显示在底部播放器"
+          : "批量播放失败；现有本地队列未改变");
+      }
     } finally {
       if (generation === generationRef.current) setBatchMode(null);
     }
@@ -216,7 +285,7 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
       ) : state.kind === "notFound" ? (
         <div className="catalog-empty"><p>没有找到这个歌手</p><span>返回上一页后可以继续浏览其他歌曲。</span></div>
       ) : state.kind === "error" ? (
-        <div aria-live="assertive" className="catalog-empty" role="alert"><p>歌手页面暂时不可用</p><span>请检查网络或稍后重新读取。</span><button className="text-button text-button--primary" onClick={() => setRetryToken((value) => value + 1)} type="button">重新读取</button></div>
+        <div aria-live="assertive" className="catalog-empty" role="alert"><p>{state.message ?? "歌手页面暂时不可用"}</p><span>请检查登录状态、网络或稍后重新读取。</span><button className="text-button text-button--primary" onClick={() => setRetryToken((value) => value + 1)} type="button">重新读取</button></div>
       ) : page && page.items.length === 0 ? (
         <div className="catalog-empty"><p>这个歌手暂时没有可显示的歌曲</p><span>可以返回上一页继续搜索。</span></div>
       ) : page ? (
@@ -231,7 +300,7 @@ export function ArtistPage({ artist, onBack, onOpenArtist, onOpenAlbum, initialT
                   <tr className={active ? "catalog-table__active" : undefined} key={track.id}>
                     <td><span className={active ? "catalog-needle catalog-needle--active" : "catalog-needle"}>{active ? <span className="sr-only">当前曲目</span> : String((page.page - 1) * ARTIST_PAGE_SIZE + index + 1).padStart(2, "0")}</span></td>
                     <td><AlbumArtwork compact track={artworkFor(track)} /></td>
-                    <td><button className="catalog-table__title" onClick={() => void playOne(track)} type="button"><strong>{track.title}</strong><small>{track.id}</small></button></td>
+                    <td><button className="catalog-table__title" disabled={isNetease && track.availability.status === "unavailable"} onClick={() => void playOne(track)} type="button"><strong>{track.title}</strong><small>{track.id}</small></button></td>
                     <td><span className="artist-page__artists">{artistRefsFor(track).map((item, artistIndex) => (
                       <span key={`${item.id || item.name}-${artistIndex}`}>
                         {artistIndex > 0 ? <span aria-hidden="true"> / </span> : null}

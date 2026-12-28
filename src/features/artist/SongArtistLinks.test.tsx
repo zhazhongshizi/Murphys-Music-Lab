@@ -10,7 +10,11 @@ import { QueueDrawer } from "../player/QueueDrawer";
 import { TapeDeck } from "../rhine/TapeDeck";
 import { playerActions, resetPlayerFixture } from "../player/playerStore";
 
-const mocks = vi.hoisted(() => ({ artists: vi.fn() }));
+const mocks = vi.hoisted(() => ({ artists: vi.fn(), netease: vi.fn() }));
+vi.mock("../../backend/providersAdapter", async original => ({
+  ...await original<typeof import("../../backend/providersAdapter")>(),
+  nativeProviderSongDetail: mocks.netease,
+}));
 vi.mock("../../backend/artistAdapter", () => ({ getSongArtists: mocks.artists }));
 vi.mock("../catalog/CatalogDetails", () => ({ CatalogDetails: ({ entity, onBack }: { entity: { name: string }; onBack: () => void }) =>
   <><h1>{entity.name}详情</h1><button onClick={onBack}>返回上一页</button></> }));
@@ -103,7 +107,7 @@ it("shows authoritative choices instead of guessing an artist when old names no 
   expect(open).toHaveBeenCalledWith(artists[1]);
 });
 
-it.each(["local_test", "fixture-test", "netease:track:1", "bilibili:video:BV17x411w7KC:123"])("keeps %s as text without an online artist ID", id => {
+it.each(["local_test", "fixture-test", "bilibili:video:BV17x411w7KC:123"])("keeps %s as text without an online artist ID", id => {
   render(<SongArtistLinks track={{ ...track, id }} onOpenArtist={vi.fn()} />);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   expect(screen.getByText(track.artist)).toBeInTheDocument();
@@ -124,4 +128,15 @@ it.each([true, false])("keeps unindexed credits as text without opening another 
   await user.click(screen.getByRole("button", { name: "查看歌手 歌手乙" }));
   expect(open).toHaveBeenCalledExactlyOnceWith(artists[1]);
   expect(mocks.artists).toHaveBeenCalledTimes(known ? 0 : 1);
+});
+
+it("resolves a NetEase queue credit through its own song identity", async () => {
+  const open = vi.fn();
+  const artist = { id: "netease:artist:2", name: "歌手甲" };
+  mocks.netease.mockResolvedValueOnce({ artists: [artist] });
+  render(<SongArtistLinks track={{ id: "netease:track:1", artist: artist.name }} onOpenArtist={open} />);
+  await userEvent.setup().click(screen.getByRole("button", { name: "查看歌手 歌手甲" }));
+  expect(mocks.netease).toHaveBeenCalledWith("netease", "netease:track:1");
+  expect(open).toHaveBeenCalledWith(artist);
+  expect(mocks.artists).not.toHaveBeenCalled();
 });

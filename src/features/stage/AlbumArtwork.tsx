@@ -1,3 +1,4 @@
+import { useListCover } from "../../backend/neteaseThumbnail";
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 import { acquireCoverObjectUrl, type CoverObjectUrlLease } from "../../backend/coverAdapter";
@@ -20,6 +21,7 @@ export interface AlbumArtworkProps {
 }
 
 export function AlbumArtwork({ track, compact = false, renderable = true }: AlbumArtworkProps) {
+  const { element, imageKey } = useListCover<HTMLDivElement>(track.coverCacheKey, compact);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const activeLeaseRef = useRef<{ cacheKey: string; lease: CoverObjectUrlLease } | null>(null);
   const artworkId = useId().replaceAll(":", "");
@@ -45,7 +47,7 @@ export function AlbumArtwork({ track, compact = false, renderable = true }: Albu
   }, []);
 
   useEffect(() => {
-    const cacheKey = track.coverCacheKey;
+    const cacheKey = imageKey;
     if (!cacheKey) {
       releaseActiveLease();
       setCoverUrl(null);
@@ -90,10 +92,11 @@ export function AlbumArtwork({ track, compact = false, renderable = true }: Albu
       active = false;
       controller.abort();
     };
-  }, [track.coverCacheKey, renderable]);
+  }, [imageKey, renderable]);
 
   return (
     <div
+      ref={element}
       className={compact ? "album-artwork album-artwork--compact" : "album-artwork"}
       style={{ "--album-accent": track.accent } as CSSProperties}
     >

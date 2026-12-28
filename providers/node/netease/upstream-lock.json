@@ -25,6 +25,18 @@
     "module/like.js": "475a4f8880ce2fac8c5521533b6e93c045657fe783be2de4bb104bb3de5043d4",
     "module/playlist_subscribe.js": "1541d0d2ba4062bf51517c9b4a3d9e95682e701688fa2cc2a93f794858f3a089",
     "module/playlist_tracks.js": "882688ccb3053cf93910d1ab8d80ebacb7e89309145191fcee747b4b12714a8c",
-    "module/playlist_detail_dynamic.js": "20a21bdd4f3361f45879a7be8df580d6de012c49a7f249f5eba568b7daa9a0d9"
+    "module/playlist_detail_dynamic.js": "20a21bdd4f3361f45879a7be8df580d6de012c49a7f249f5eba568b7daa9a0d9",
+    "module/search_suggest_pc.js": "919626d6e359833e5afe864567763ba326b44c9fef17b45c5deb7f1d0fb30cdc",
+    "module/artist_detail.js": "14948fcfea9d7e7cb6b443576c5c0ce5221218a336fccd34081566ce9274fe95",
+    "module/artist_desc.js": "4d71a04cf64daa73dc8025e72e13a1d1ed2762e226ac35f0c7fa31b3ec637432",
+    "module/artist_songs.js": "d8a99a25e18e7d11b66828920b2bf716ab2fce0a1d30f8ebd418f2d42ad8580e",
+    "module/artist_album.js": "1db0660a631daa9ba64d82b2ab21c75fce7ddf3191e23d3a440ec4e9cc93c6c6",
+    "module/album.js": "c7a2981784dcfd5f56196f3df3697545238f975c04956a9488bcfd2a328336af",
+    "module/top_song.js": "68a8ec70d8f492243349a968d72546bd55c90219b1b1548b94dcc77aa6eae000",
+    "module/recommend_songs.js": "2a09b5ca8f0609c4d0efcac5c10ef49e6d457361ce3134b04f75b0e09edd35b2",
+    "module/personalized.js": "9c272a44dad27d0f18cbb2d169de58b03bf8f2ad3ed8e9cd336a58273c0ec0ec",
+    "module/personal_fm.js": "9d8ff490dd1dc42c209748ce59b678a5d22de73a7f40864aff28332da93e3e4d",
+    "module/playlist_create.js": "6b4ed3828000e600e2ef301e03f7e8c8c032f5a97f497e08e01c5dcc0852190e",
+    "module/playlist_delete.js": "9641144cabb2666c4cc9bf7f07a2d2dc8dbc1f218407aa8eee4337909643a1b4"
   }
 }

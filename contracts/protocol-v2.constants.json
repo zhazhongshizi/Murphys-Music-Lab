@@ -17,6 +17,8 @@
       ],
       "searchKinds": [
         "songs",
+        "artists",
+        "albums",
         "playlists"
       ],
       "libraryKinds": [
@@ -30,7 +32,9 @@
         "playlist.subscribe",
         "playlist.unsubscribe",
         "playlist.addTracks",
-        "playlist.removeTracks"
+        "playlist.removeTracks",
+        "playlist.create",
+        "playlist.delete"
       ],
       "lyrics": true,
       "qualities": [
@@ -337,6 +341,123 @@
       ],
       "access": "ready",
       "semantics": "readOnly"
+    },
+    "search.suggest": {
+      "params": "search_suggestParams",
+      "result": "suggestions",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "search.artists": {
+      "params": "search_artistsParams",
+      "result": "artistPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "search.albums": {
+      "params": "search_albumsParams",
+      "result": "albumPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "artist.detail": {
+      "params": "artist_detailParams",
+      "result": "artist",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "artist.songs": {
+      "params": "artist_songsParams",
+      "result": "trackPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "artist.albums": {
+      "params": "artist_albumsParams",
+      "result": "albumPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "album.detail": {
+      "params": "album_detailParams",
+      "result": "albumDetail",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "discover.newSongs": {
+      "params": "empty",
+      "result": "trackPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "recommend.songs": {
+      "params": "empty",
+      "result": "recommendSongs",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "recommend.playlists": {
+      "params": "recommend_playlistsParams",
+      "result": "recommendedPlaylistPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "recommend.personalFm": {
+      "params": "empty",
+      "result": "trackPage",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "readOnly"
+    },
+    "library.createPlaylist": {
+      "params": "library_createPlaylistParams",
+      "result": "writeReceipt",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "neverReplay"
+    },
+    "library.deletePlaylist": {
+      "params": "library_deletePlaylistParams",
+      "result": "writeReceipt",
+      "providers": [
+        "netease"
+      ],
+      "access": "ready",
+      "semantics": "neverReplay"
     }
   }
 }

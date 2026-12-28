@@ -1,4 +1,5 @@
 import { invokePlayback, playbackSessionIdentity } from "./playbackTransport";
+import { bookmarkProvider } from "../contracts/providerIdentity";
 import { parsePlaybackSessionSnapshot, parseQueueTrack } from "./nativeQueueAdapter";
 import { playerActions } from "../features/player/playerStore";
 
@@ -36,7 +37,7 @@ export function parseCollections(value: unknown): Collections {
     previous: data.previous == null ? null : (()=>{const r=record(data.previous,["count","savedAtMs"]);const count=number(r.count);if(count>1000)throw new Error("队列过长");return {count,savedAtMs:number(r.savedAtMs)};})(),
     deletedQueue: data.deletedQueue == null ? null : text(data.deletedQueue,128),
     queues: array(data.queues, 100).map(value => { const row = extensible(value, ["name", "count"], ["savedAtMs"]); const count=number(row.count);if(count>1000)throw new Error("队列过长");return {name:text(row.name,128),count,savedAtMs:row.savedAtMs===undefined?0:number(row.savedAtMs)}; }),
-    bookmarks: array(data.bookmarks,500).map(value => {const row=extensible(value,["kind","id","title"],["addedMs","pinned","coverCacheKey"]);if(row.kind!=="album"&&row.kind!=="artist")throw new Error("书签类型无效");const id=text(row.id,128);if(!/^[A-Za-z0-9_-]+$/.test(id))throw new Error("书签 ID 无效");const cover=row.coverCacheKey==null?null:text(row.coverCacheKey,128);if(cover&&!/^[A-Za-z0-9_-]+$/.test(cover))throw new Error("封面键无效");return {kind:row.kind,id,title:text(row.title),coverCacheKey:cover,addedMs:row.addedMs===undefined?0:number(row.addedMs),pinned:row.pinned===undefined?false:boolean(row.pinned)}; }),
+    bookmarks: array(data.bookmarks,500).map(value => {const row=extensible(value,["kind","id","title"],["addedMs","pinned","coverCacheKey"]);if(row.kind!=="album"&&row.kind!=="artist")throw new Error("书签类型无效");const id=text(row.id,128);if(!bookmarkProvider(row.kind,id))throw new Error("书签 ID 无效");const cover=row.coverCacheKey==null?null:text(row.coverCacheKey,128);if(cover&&!/^[A-Za-z0-9_-]+$/.test(cover))throw new Error("封面键无效");return {kind:row.kind,id,title:text(row.title),coverCacheKey:cover,addedMs:row.addedMs===undefined?0:number(row.addedMs),pinned:row.pinned===undefined?false:boolean(row.pinned)}; }),
   };
 }
 const listeners=new Set<() => void>();

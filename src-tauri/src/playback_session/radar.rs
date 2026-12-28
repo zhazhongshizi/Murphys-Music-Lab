@@ -1,5 +1,8 @@
 use super::*;
-use crate::catalog::{CatalogError, CatalogService, RecommendationKind};
+use crate::{
+    catalog::{CatalogError, CatalogService, RecommendationKind},
+    multi_provider::{netease::NeteaseService, protocol::Error as ProviderV2Error, ProviderId},
+};
 use std::collections::VecDeque;
 
 const INITIAL_TRACKS: usize = 10;
@@ -9,6 +12,7 @@ const QUEUE_LIMIT: usize = 1_000;
 #[derive(Debug)]
 pub enum RadarError {
     Catalog(CatalogError),
+    Provider(ProviderV2Error),
     Session(PlaybackSessionError),
     Empty,
 }
@@ -37,7 +41,7 @@ impl RadarSeed {
         source_page: u32,
         has_more: bool,
     ) -> Result<Self, RadarError> {
-        use crate::multi_provider::{identity::track_provider, ProviderId};
+        use crate::multi_provider::identity::track_provider;
         if items.is_empty()
             || !(1..=100).contains(&source_page)
             || items
@@ -63,10 +67,49 @@ impl RadarSeed {
     }
 }
 
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct NeteaseFmSeed {
+    items: Vec<QueueTrack>,
+}
+
+impl NeteaseFmSeed {
+    pub(crate) fn new(items: Vec<QueueTrack>) -> Result<Self, RadarError> {
+        use crate::multi_provider::identity::track_provider;
+        if items.len() > 100
+            || items
+                .iter()
+                .any(|track| track_provider(&track.id) != Ok(ProviderId::Netease))
+        {
+            return Err(RadarError::Catalog(CatalogError::InvalidRequest));
+        }
+        let mut seen = HashSet::new();
+        let mut deduped = Vec::with_capacity(items.len());
+        for item in items {
+            if seen.insert(item.id.clone()) {
+                deduped.push(item);
+            }
+        }
+        crate::queue::validate_items(&deduped)?;
+        Ok(Self { items: deduped })
+    }
+}
+
+#[derive(Clone)]
+enum RadarSource {
+    Qq {
+        catalog: Arc<CatalogService>,
+    },
+    Netease {
+        netease: Arc<NeteaseService>,
+        provider_generation: u64,
+        batches_fetched: u32,
+    },
+}
+
 #[derive(Clone)]
 struct RadarReader {
     session_id: u64,
-    catalog: Arc<CatalogService>,
+    source: RadarSource,
     source_page: u32,
     has_more: bool,
     buffered: VecDeque<QueueTrack>,
@@ -77,11 +120,49 @@ impl RadarReader {
     fn new(catalog: Arc<CatalogService>, session_id: u64, seed: RadarSeed) -> Self {
         Self {
             session_id,
-            catalog,
+            source: RadarSource::Qq { catalog },
             source_page: seed.source_page,
             has_more: seed.has_more,
             seen: seed.items.iter().map(|item| item.id.clone()).collect(),
             buffered: seed.items.into(),
+        }
+    }
+
+    fn netease(
+        netease: Arc<NeteaseService>,
+        provider_generation: u64,
+        session_id: u64,
+        seed: NeteaseFmSeed,
+    ) -> Self {
+        Self {
+            session_id,
+            source: RadarSource::Netease {
+                netease,
+                provider_generation,
+                batches_fetched: 0,
+            },
+            source_page: 0,
+            has_more: true,
+            seen: seed.items.iter().map(|item| item.id.clone()).collect(),
+            buffered: seed.items.into(),
+        }
+    }
+
+    fn provider_id(&self) -> ProviderId {
+        match self.source {
+            RadarSource::Qq { .. } => ProviderId::Qqmusic,
+            RadarSource::Netease { .. } => ProviderId::Netease,
+        }
+    }
+
+    fn provider_ready(&self) -> bool {
+        match &self.source {
+            RadarSource::Qq { .. } => true,
+            RadarSource::Netease {
+                netease,
+                provider_generation,
+                ..
+            } => netease.ready_generation() == Ok(*provider_generation),
         }
     }
 
@@ -93,28 +174,53 @@ impl RadarReader {
         // A recommendation feed need not end. Never scan it to exhaustion, even
         // when the server keeps returning empty or duplicate batches.
         while self.buffered.len() < count && self.has_more && is_current() {
-            let page = self
-                .catalog
-                .recommend_songs(RecommendationKind::Radar, self.source_page + 1, 0)
-                .map_err(RadarError::Catalog)?;
-            if !is_current() {
-                return Err(PlaybackSessionError::Superseded.into());
-            }
-            self.source_page += 1;
-            self.has_more = page.has_more && self.source_page < 100;
             let before = self.buffered.len();
-            for song in page.items {
-                if self.seen.insert(song.id.clone()) {
-                    self.buffered.push_back(QueueTrack {
-                        video: None,
-                        id: song.id,
-                        media_mid: song.media_mid,
-                        cover_cache_key: song.cover_cache_key,
-                        title: song.title,
-                        artist: song.artist,
-                        album: song.album,
-                        duration_ms: song.duration_ms,
-                    });
+            match &mut self.source {
+                RadarSource::Qq { catalog } => {
+                    let page = catalog
+                        .recommend_songs(RecommendationKind::Radar, self.source_page + 1, 0)
+                        .map_err(RadarError::Catalog)?;
+                    if !is_current() {
+                        return Err(PlaybackSessionError::Superseded.into());
+                    }
+                    self.source_page += 1;
+                    self.has_more = page.has_more && self.source_page < 100;
+                    for song in page.items {
+                        if self.seen.insert(song.id.clone()) {
+                            self.buffered.push_back(QueueTrack {
+                                video: None,
+                                id: song.id,
+                                media_mid: song.media_mid,
+                                cover_cache_key: song.cover_cache_key,
+                                title: song.title,
+                                artist: song.artist,
+                                album: song.album,
+                                duration_ms: song.duration_ms,
+                            });
+                        }
+                    }
+                }
+                RadarSource::Netease {
+                    netease,
+                    provider_generation,
+                    batches_fetched,
+                } => {
+                    if netease.ready_generation() != Ok(*provider_generation) {
+                        return Err(PlaybackSessionError::Superseded.into());
+                    }
+                    let batch = netease
+                        .personal_fm_batch(*provider_generation)
+                        .map_err(RadarError::Provider)?;
+                    if !is_current() || netease.ready_generation() != Ok(*provider_generation) {
+                        return Err(PlaybackSessionError::Superseded.into());
+                    }
+                    *batches_fetched += 1;
+                    self.has_more = !batch.is_empty() && *batches_fetched < 100;
+                    for track in batch {
+                        if self.seen.insert(track.id.clone()) {
+                            self.buffered.push_back(track);
+                        }
+                    }
                 }
             }
             if self.buffered.len() == before {
@@ -139,12 +245,33 @@ pub(super) struct RadarPlayback {
 }
 
 impl PlaybackSession {
+    #[cfg(test)]
     pub(crate) fn cancel_radar(&self) {
         let _operation = self
             .operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.cancel_radar_locked();
+    }
+
+    pub(crate) fn cancel_radar_for_provider(&self, provider: ProviderId) {
+        let _operation = self
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancel_radar_for_provider_locked(provider);
+    }
+
+    pub(super) fn cancel_radar_for_provider_locked(&self, provider: ProviderId) {
+        let matches = self
+            .radar
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|state| state.reader.provider_id() == provider);
+        if matches {
+            self.cancel_radar_locked();
+        }
     }
 
     pub(super) fn cancel_radar_locked(&self) {
@@ -182,19 +309,42 @@ impl PlaybackSession {
         catalog: Arc<CatalogService>,
         seed: RadarSeed,
     ) -> Result<PlaybackSessionSnapshot, RadarError> {
-        let (epoch, generation, previous_intent) = {
-            let _operation = self
-                .operation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.cancel_radar_locked();
-            (
-                self.radar_epoch.load(Ordering::SeqCst),
-                self.queue.with_view(|queue| queue.generation),
-                self.play_intent.load(Ordering::SeqCst),
-            )
-        };
-        let mut reader = RadarReader::new(catalog, epoch, seed);
+        let (epoch, generation, previous_intent) = self.prepare_radar_start();
+        let reader = RadarReader::new(catalog, epoch, seed);
+        self.start_radar_with_reader(epoch, generation, previous_intent, reader)
+    }
+
+    pub(crate) fn start_netease_fm(
+        &self,
+        netease: Arc<NeteaseService>,
+        seed: NeteaseFmSeed,
+    ) -> Result<PlaybackSessionSnapshot, RadarError> {
+        let provider_generation = netease.ready_generation().map_err(RadarError::Provider)?;
+        let (epoch, generation, previous_intent) = self.prepare_radar_start();
+        let reader = RadarReader::netease(netease, provider_generation, epoch, seed);
+        self.start_radar_with_reader(epoch, generation, previous_intent, reader)
+    }
+
+    fn prepare_radar_start(&self) -> (u64, u64, u64) {
+        let _operation = self
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cancel_radar_locked();
+        (
+            self.radar_epoch.load(Ordering::SeqCst),
+            self.queue.with_view(|queue| queue.generation),
+            self.play_intent.load(Ordering::SeqCst),
+        )
+    }
+
+    fn start_radar_with_reader(
+        &self,
+        epoch: u64,
+        generation: u64,
+        previous_intent: u64,
+        mut reader: RadarReader,
+    ) -> Result<PlaybackSessionSnapshot, RadarError> {
         let items = reader.take(INITIAL_TRACKS, || {
             self.radar_epoch.load(Ordering::SeqCst) == epoch
                 && self.play_intent.load(Ordering::SeqCst) == previous_intent
@@ -209,6 +359,7 @@ impl PlaybackSession {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.radar_epoch.load(Ordering::SeqCst) != epoch
                 || self.play_intent.load(Ordering::SeqCst) != previous_intent
+                || !reader.provider_ready()
             {
                 return Err(PlaybackSessionError::Superseded.into());
             }
@@ -313,6 +464,11 @@ impl PlaybackSession {
         // Selection can bump the generation without changing the ID order.
         self.queue.with_view(|queue| {
             let state = radar.as_mut()?;
+            if !state.reader.provider_ready() {
+                self.radar_epoch.fetch_add(1, Ordering::SeqCst);
+                *radar = None;
+                return None;
+            }
             if queue.generation != state.queue_generation {
                 if !queue.items.iter().map(|item| &item.id).eq(state.ids.iter()) {
                     self.radar_epoch.fetch_add(1, Ordering::SeqCst);
@@ -368,6 +524,7 @@ impl PlaybackSession {
         state.in_flight = false;
         if self.radar_epoch.load(Ordering::SeqCst) != epoch
             || self.playback.cached_snapshot().state != PlayerState::Playing
+            || !reader.provider_ready()
         {
             return;
         }

@@ -49,6 +49,8 @@ logs/diagnostics*.jsonl
 *.log
 credentials*.json
 device*.json
+/provider/tools/.device.json
+/provider/tools/.device.cache.json
 *.sqlite
 *.sqlite3
 *.sqlite-wal

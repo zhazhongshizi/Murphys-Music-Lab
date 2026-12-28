@@ -3,7 +3,7 @@
   "baselineCommit": "07f53de64f1150508f1ee270dd3d03311b9c2437",
   "scope": "Stage G Node runtime/providers (all npm runtime dependencies), changed Rust dependencies/features since baseline, frontend runtime closure (no new frontend dependency), and QQ Python runtime closure. Existing other Rust/OS/framework components remain governed by THIRD_PARTY_NOTICES.md and upstream terms; this is not a claim of a complete pre-existing Rust SBOM.",
   "inputs": {
-    "package.json": "7500126185fcead5087bc4c212bc890515e817137ab235a259923c39409c2b57",
+    "package.json": "0adff378dad27bcc1dda896b8c2f56d1d934744edd626195ab2ddd74fea81f34",
     "pnpm-lock.yaml": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8",
     "provider/pyproject.toml": "938fd4e57dfdb55e9e63a06c487205226226e7f5e09a3351dfc72357ad06cfa2",
     "provider/requirements.lock": "7bbd4ed7d15c595161755bd187c4affa4597f2749699182e73e5e453368a07d4",
@@ -12,14 +12,14 @@
     "providers/node/bilibili/reference-lock.json": "2da3cbf0921a09f267cd81d16e57a23ba524fe18cb86a4d7b88166c3cc37615d",
     "providers/node/netease/package-lock.json": "56f9ccd0eae4332f4ce4295c9d3ea03cc198fe87246597633d61fe43d5246a49",
     "providers/node/netease/package.json": "a4b8b9eb3d584cc55ac1f0dcb718e3f7557f31a562c6067db91f1c00323d488e",
-    "providers/node/netease/upstream-lock.json": "a5ab7310305d9b50b860580c4f0e9fd5db6c39843e1ea930326f4649090d74c2",
+    "providers/node/netease/upstream-lock.json": "edb39e9569fc1de46f2b36426e1b759a75ec6664bf1dda55be6ab06a2c0c1fcc",
     "providers/node/runtime.json": "934d28369906832c3cdcb6b9f32d1ceee81e63deff4ae4ef35fda409223433b5",
     "scripts/generate-provider-notices.sources.json": "1ff1652af2e30a31d029fe866dbecfc68e817c51c35cd973fe2c1fb25cd7acb8",
     "scripts/provider-notices-baseline/package.json": "8b51cb0fd43e51d53206d0e7d87e4f131d47d57d291adc9c6adaaf40c9e1f253",
     "scripts/provider-notices-baseline/src-tauri/Cargo.toml": "0540dc4aa407744569e344160d8c60c04cd95ac3c00a5579f40837c5533315e5",
     "scripts/provider-notices-upstream/webview2-com-0.38.2/LICENSE": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
-    "src-tauri/Cargo.lock": "f4f9134eb56d82e444d055a561cbbd21f981ada66635ffb59be1665abadcd581",
-    "src-tauri/Cargo.toml": "f05b437b8962cd63d07aafda45aac7feb29af1a9a5225471566e05714f1144e9",
+    "src-tauri/Cargo.lock": "d77c94a69f72b62a06679eded7b5a2ed0e6df38558cb073424cbac80e24e0f08",
+    "src-tauri/Cargo.toml": "d14785c2baa93469bae09c21652dd23531290c03b432c06e20d7b7a7b0b4ab27",
     "vendor/rhine/LICENSE": "9129c293e2a6f989d6e648fffc551a3ec914419295e67942b991f7f0f4576163",
     "vendor/rhine/README.md": "e918dff677ea921d812fe54e11bd7f9274c2f52f2e0be4998f8133b523846c55"
   },
@@ -2481,7 +2481,19 @@
           "module/like.js": "475a4f8880ce2fac8c5521533b6e93c045657fe783be2de4bb104bb3de5043d4",
           "module/playlist_subscribe.js": "1541d0d2ba4062bf51517c9b4a3d9e95682e701688fa2cc2a93f794858f3a089",
           "module/playlist_tracks.js": "882688ccb3053cf93910d1ab8d80ebacb7e89309145191fcee747b4b12714a8c",
-          "module/playlist_detail_dynamic.js": "20a21bdd4f3361f45879a7be8df580d6de012c49a7f249f5eba568b7daa9a0d9"
+          "module/playlist_detail_dynamic.js": "20a21bdd4f3361f45879a7be8df580d6de012c49a7f249f5eba568b7daa9a0d9",
+          "module/search_suggest_pc.js": "919626d6e359833e5afe864567763ba326b44c9fef17b45c5deb7f1d0fb30cdc",
+          "module/artist_detail.js": "14948fcfea9d7e7cb6b443576c5c0ce5221218a336fccd34081566ce9274fe95",
+          "module/artist_desc.js": "4d71a04cf64daa73dc8025e72e13a1d1ed2762e226ac35f0c7fa31b3ec637432",
+          "module/artist_songs.js": "d8a99a25e18e7d11b66828920b2bf716ab2fce0a1d30f8ebd418f2d42ad8580e",
+          "module/artist_album.js": "1db0660a631daa9ba64d82b2ab21c75fce7ddf3191e23d3a440ec4e9cc93c6c6",
+          "module/album.js": "c7a2981784dcfd5f56196f3df3697545238f975c04956a9488bcfd2a328336af",
+          "module/top_song.js": "68a8ec70d8f492243349a968d72546bd55c90219b1b1548b94dcc77aa6eae000",
+          "module/recommend_songs.js": "2a09b5ca8f0609c4d0efcac5c10ef49e6d457361ce3134b04f75b0e09edd35b2",
+          "module/personalized.js": "9c272a44dad27d0f18cbb2d169de58b03bf8f2ad3ed8e9cd336a58273c0ec0ec",
+          "module/personal_fm.js": "9d8ff490dd1dc42c209748ce59b678a5d22de73a7f40864aff28332da93e3e4d",
+          "module/playlist_create.js": "6b4ed3828000e600e2ef301e03f7e8c8c032f5a97f497e08e01c5dcc0852190e",
+          "module/playlist_delete.js": "9641144cabb2666c4cc9bf7f07a2d2dc8dbc1f218407aa8eee4337909643a1b4"
         }
       },
       "license": "MIT",
@@ -2492,7 +2504,7 @@
         }
       ],
       "retention": "Copyright (c) 2013-2022 Binaryify; retain complete MIT license.",
-      "scope": "23 locked files: 22 fixed upstream files and one local package.json CJS shim (19 from 3b plus four 3d modules). The shim is not an original upstream package manifest. Version/commit come from upstream-lock.json; runtime dependency closure is the dedicated provider package-lock.json, not the upstream whole application."
+      "scope": "35 locked files: 34 fixed upstream files and one local package.json CJS shim. The shim is not an original upstream package manifest. Version/commit come from upstream-lock.json; runtime dependency closure is the dedicated provider package-lock.json, not the upstream whole application."
     }
   ],
   "issues": []

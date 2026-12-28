@@ -1,0 +1,124 @@
+/* The title and platform form one row. Long playlist names and toolbar
+   actions can wrap independently without splitting the switch. */
+.catalog-pane__header:has(.catalog-source-switch) {
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 10px;
+}
+
+.catalog-pane__header > div:has(> .catalog-source-switch) {
+  display: flex;
+  flex: 1 1 340px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.catalog-pane__header:has(.catalog-source-switch) p {
+  flex-basis: 100%;
+}
+
+.catalog-source-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  isolation: isolate;
+  gap: 1px;
+  padding: 3px;
+  border-radius: 11px;
+  background: rgb(9 23 31 / 38%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 10%);
+}
+
+.catalog-source-switch button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 30px;
+  padding: 0;
+  gap: 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--paper-muted);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.catalog-source-switch button:hover {
+  color: var(--paper);
+  background: color-mix(in srgb, var(--paper) 8%, transparent);
+}
+
+.catalog-source-switch button:focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 1px;
+}
+
+.catalog-source-switch button[aria-pressed="true"] {
+  width: 112px;
+  color: var(--paper);
+  background: transparent;
+}
+
+.catalog-source-switch__highlight {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: rgb(180 211 223 / 16%);
+  box-shadow: inset 0 0 0 1px rgb(207 240 255 / 25%), 0 1px 3px rgb(8 20 25 / 14%);
+  pointer-events: none;
+}
+
+.catalog-source-switch [aria-pressed="true"][data-source="qqmusic"] svg { color: #70e8ab; }
+.catalog-source-switch [aria-pressed="true"][data-source="netease"] svg { color: #ff8585; }
+.catalog-source-switch [aria-pressed="true"][data-source="bilibili"] svg { color: #80d7fe; }
+
+[data-cover-tone="light"] .catalog-source-switch {
+  background: rgb(25 42 58 / 10%);
+  box-shadow: inset 0 0 0 1px rgb(25 42 58 / 12%);
+}
+
+[data-cover-tone="light"] .catalog-source-switch__highlight {
+  background: rgb(255 255 255 / 80%);
+  box-shadow: inset 0 0 0 1px rgb(25 42 58 / 12%), 0 1px 3px rgb(8 20 25 / 12%);
+}
+
+[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="qqmusic"] svg { color: #00784e; }
+[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="netease"] svg { color: #c33240; }
+[data-cover-tone="light"] .catalog-source-switch [aria-pressed="true"][data-source="bilibili"] svg { color: #00759e; }
+
+/* Only the second row in this catalog uses text tabs. */
+.catalog-pane:has(> .catalog-pane__header .catalog-source-switch) > .catalog-type-tabs {
+  gap: 4px 24px;
+  box-shadow: inset 0 -1px var(--line);
+}
+
+.catalog-pane:has(> .catalog-pane__header .catalog-source-switch) > .catalog-type-tabs button {
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--paper-muted);
+  background: transparent;
+  font-size: 14px;
+  opacity: 1;
+}
+
+.catalog-pane:has(> .catalog-pane__header .catalog-source-switch) > .catalog-type-tabs button:hover {
+  color: var(--paper);
+}
+
+.catalog-pane:has(> .catalog-pane__header .catalog-source-switch) > .catalog-type-tabs button[aria-pressed="true"] {
+  color: var(--paper);
+  border-bottom-color: var(--lichen);
+  font-weight: 600;
+}

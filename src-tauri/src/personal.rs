@@ -299,7 +299,7 @@ impl PersistenceService {
         id: &str,
         pinned: bool,
     ) -> Result<(), PersistenceError> {
-        if !matches!(kind, "album" | "artist") {
+        if crate::multi_provider::identity::bookmark_provider(kind, id).is_err() {
             return Err(PersistenceError::InvalidData);
         }
         let mut connection = self.connection()?;
@@ -351,11 +351,7 @@ impl PersistenceService {
         }) {
             return Err(PersistenceError::InvalidData);
         }
-        if !matches!(kind, "album" | "artist")
-            || !valid_text(id, 128)
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        if crate::multi_provider::identity::bookmark_provider(kind, id).is_err()
             || !valid_text(title, 512)
         {
             return Err(PersistenceError::InvalidData);
@@ -693,6 +689,77 @@ mod tests {
             .bookmark("artist", "https://bad", "Bad", true)
             .is_err());
         drop(queue);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn netease_and_qq_bookmarks_coexist_survive_restart_and_reject_mismatched_identities() {
+        let root = std::env::temp_dir().join(format!("personal-netease-{}", uuid::Uuid::new_v4()));
+        let path = root.join("state.sqlite3");
+        let queue = QueueService::open(&path).unwrap();
+        let db = &queue.persistence;
+        db.bookmark_with_cover("artist", "qq_artist_1", "QQ 歌手", true, Some("qq_cover"))
+            .unwrap();
+        db.bookmark_with_cover(
+            "artist",
+            "netease:artist:6452",
+            "网易云歌手",
+            true,
+            Some("ne_artist_cover"),
+        )
+        .unwrap();
+        db.bookmark_with_cover(
+            "album",
+            "netease:album:34501",
+            "网易云专辑",
+            true,
+            Some("ne_album_cover"),
+        )
+        .unwrap();
+        db.pin_bookmark("artist", "netease:artist:6452", true)
+            .unwrap();
+        assert!(db
+            .bookmark("artist", "netease:album:34501", "Wrong Kind", true)
+            .is_err());
+        assert!(db
+            .bookmark("album", "netease:artist:6452", "Wrong Kind", true)
+            .is_err());
+        assert!(db
+            .bookmark("artist", "local_deadbeef", "Local Forbidden", true)
+            .is_err());
+        assert!(db
+            .bookmark("artist", "netease:artist:01", "Leading Zero", true)
+            .is_err());
+        drop(queue);
+        let reopened = QueueService::open(&path).unwrap();
+        let collections = reopened.persistence.personal_collections().unwrap();
+        let bookmarks = collections["bookmarks"].as_array().unwrap();
+        assert_eq!(bookmarks.len(), 3);
+        let ne_artist = bookmarks
+            .iter()
+            .find(|b| b["id"] == "netease:artist:6452")
+            .unwrap();
+        assert_eq!(ne_artist["kind"], "artist");
+        assert_eq!(ne_artist["pinned"], true);
+        assert_eq!(ne_artist["coverCacheKey"], "ne_artist_cover");
+        let ne_album = bookmarks
+            .iter()
+            .find(|b| b["id"] == "netease:album:34501")
+            .unwrap();
+        assert_eq!(ne_album["kind"], "album");
+        assert_eq!(ne_album["coverCacheKey"], "ne_album_cover");
+        assert!(bookmarks.iter().any(|b| b["id"] == "qq_artist_1"));
+        reopened
+            .persistence
+            .bookmark("album", "netease:album:34501", "网易云专辑", false)
+            .unwrap();
+        assert_eq!(
+            reopened.persistence.personal_collections().unwrap()["bookmarks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

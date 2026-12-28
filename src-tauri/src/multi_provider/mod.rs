@@ -207,7 +207,12 @@ impl ProviderCapabilities {
     pub fn netease() -> Self {
         Self {
             login_methods: vec![LoginMethod::Qr],
-            search_kinds: vec![SearchKind::Songs, SearchKind::Playlists],
+            search_kinds: vec![
+                SearchKind::Songs,
+                SearchKind::Artists,
+                SearchKind::Albums,
+                SearchKind::Playlists,
+            ],
             library_kinds: vec![
                 LibraryKind::Created,
                 LibraryKind::Favorite,
@@ -220,6 +225,8 @@ impl ProviderCapabilities {
                 WriteAction::Unsubscribe,
                 WriteAction::AddTracks,
                 WriteAction::RemoveTracks,
+                WriteAction::CreatePlaylist,
+                WriteAction::DeletePlaylist,
             ],
             lyrics: true,
             qualities: vec![

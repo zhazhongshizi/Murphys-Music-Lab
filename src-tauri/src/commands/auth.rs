@@ -94,7 +94,7 @@ pub(crate) async fn auth_qr_poll(
             return Err(provider_unavailable());
         }
         if let Some(session) = &state.playback_session {
-            session.cancel_radar();
+            session.cancel_radar_for_provider(crate::multi_provider::ProviderId::Qqmusic);
         }
         *state
             .auth_snapshot
@@ -125,7 +125,6 @@ pub(crate) async fn auth_logout(
             crate::multi_provider::ProviderId::Qqmusic,
             session.play_intent_token(),
         );
-        session.cancel_radar();
         session.clear_shuffle_likes();
     }
     let auth = state.auth.clone().ok_or_else(provider_unavailable)?;

@@ -6,7 +6,8 @@ import { runProvider as biliRun } from '../bilibili/main.mjs';
 import { fixture, response, view } from '../bilibili/tests/fixture.mjs';
 const [source,audit,mode='']=process.argv.slice(2);
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-let likes=new Set(['1']),members=new Set(['1']),subscribed=false;
+let likes=new Set(['1']),members=new Set(['1']),subscribed=false,nextPlaylistId=100;
+let playlists=[{id:'7',name:'Synthetic',creator:{userId:mode==='foreign'?99:42},userId:mode==='foreign'?99:42,subscribed:false,specialType:mode==='system'?5:0}];
 async function onWrite(kind,data) {
   appendFileSync(audit,JSON.stringify({kind,data})+'\n');
   if(mode==='stall')await new Promise(()=>{});
@@ -19,6 +20,17 @@ if(source==='netease') {
       if(name==='like'){if(p.like==='true')likes.add(p.id);else likes.delete(p.id);}
       if(name==='playlist_tracks')for(const id of p.tracks.split(',')){if(p.op==='add')members.add(id);else members.delete(id);}
       if(name==='playlist_subscribe')subscribed=p.t===1;
+      if(name==='playlist_create'){
+        const id=String(++nextPlaylistId);
+        playlists.push({id,name:p.name,creator:{userId:42},userId:42,subscribed:false,specialType:0});
+        if(mode==='lost')throw new Error('synthetic lost response');
+        return {body:{code:200,id,playlist:{id,name:p.name}}};
+      }
+      if(name==='playlist_delete'){
+        playlists=playlists.filter(x=>String(x.id)!==String(p.id));
+        if(mode==='lost')throw new Error('synthetic lost response');
+        return {body:{code:200}};
+      }
       if(mode==='lost')throw new Error('synthetic lost response');
       return {body:{code:200}};
     }
@@ -27,9 +39,11 @@ if(source==='netease') {
     if(name==='likelist'){const captured=[...likes];if(mode==='delay-read')await delay(150);return {body:{code:200,ids:captured}};}
     if(name==='playlist_detail'){
       if(mode==='delay-preflight')await delay(500);
-      return {body:{code:200,playlist:{id:p.id,name:'Synthetic',creator:{userId:mode==='foreign'?99:42},userId:mode==='foreign'?99:42,subscribed,trackCount:members.size,trackIds:[...members].map(id=>({id}))}}};
+      const entry=playlists.find(x=>String(x.id)===String(p.id));
+      if(!entry)return {body:{code:404}};
+      return {body:{code:200,playlist:{id:entry.id,name:entry.name,creator:entry.creator,userId:entry.userId,specialType:entry.specialType,subscribed,trackCount:members.size,trackIds:[...members].map(id=>({id}))}}};
     }
-    if(name==='user_playlist')return {body:{code:200,more:false,playlist:[{id:'7',creator:{userId:42},subscribed:false}]}};
+    if(name==='user_playlist')return {body:{code:200,more:false,playlist:playlists}};
     if(name==='logout')return {body:{code:200}};
     throw new Error('unexpected synthetic call');
   }};

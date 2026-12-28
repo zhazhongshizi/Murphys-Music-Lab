@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { getSongArtists } from "../../backend/artistAdapter";
+import { nativeProviderSongDetail } from "../../backend/providersAdapter";
 import { playbackSessionIdentity } from "../../backend/playbackTransport";
 import type { ArtistRef } from "../../contracts/artist";
 import { ArtistNavigationContext } from "./ArtistNavigation";
@@ -24,7 +25,8 @@ function ArtistNames({ track, onOpenArtist }: { track: ArtistTrack; onOpenArtist
   useEffect(() => { alive.current = true; return () => { alive.current = false; version.current++; }; }, []);
   const artists = track.artists?.length ? track.artists : resolved;
   const names = artists?.map(artist => artist.name) ?? track.artist.split(" / ").filter(Boolean);
-  const online = !track.id.startsWith("local_") && !track.id.startsWith("fixture-") && !track.id.startsWith("bilibili:") && !track.id.startsWith("netease:");
+  const isNetease = track.id.startsWith("netease:track:");
+  const online = !track.id.startsWith("local_") && !track.id.startsWith("fixture-") && !track.id.startsWith("bilibili:") && (!track.id.startsWith("netease:") || isNetease);
   async function visit(index: number) {
     if (!open) return;
     const request = ++version.current;
@@ -34,7 +36,9 @@ function ArtistNames({ track, onOpenArtist }: { track: ArtistTrack; onOpenArtist
     try {
       if (artists?.[index]) { if (artists[index].id !== "0") open(artists[index]); return; }
       setBusy(true);
-      pending.current ??= getSongArtists(track.id);
+      pending.current ??= isNetease
+        ? nativeProviderSongDetail("netease", track.id).then(detail => detail.artists ?? [])
+        : getSongArtists(track.id);
       const result = await pending.current;
       if (!current()) return;
       setResolved(result);

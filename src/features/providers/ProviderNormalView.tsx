@@ -1,6 +1,9 @@
 import type { ReactNode, RefObject } from "react";
+import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type {
   NewProviderId,
+  ProviderAlbum,
+  ProviderArtist,
   ProviderCapabilities,
   ProviderContainer,
   ProviderPage,
@@ -17,11 +20,14 @@ import {
 } from "../../components/InspectorDrawerControl";
 import { Tooltip } from "../../components/Tooltip";
 import { TrackRowActions } from "../../components/TrackRowActions";
+import { ArtistAvatar } from "../artist/ArtistAvatar";
+import { CatalogSearchInput } from "../catalog/CatalogSearchInput";
 import { ProviderLibraryActions } from "../library/ProviderLibraryActions";
 import { SearchHistoryList } from "../library/searchHistory";
 import { AlbumArtwork, type ArtworkTrack } from "../stage/AlbumArtwork";
 import { SOURCE_LABELS } from "./DesktopProviders";
 import { SourceBadge } from "./SourceBadge";
+import { catalogEntityFromProviderAlbum, catalogEntityFromProviderArtist } from "./providerCatalogBridge";
 import {
   MAX_SEARCH_SELECT_ALL,
   formatProviderAvailability,
@@ -71,13 +77,13 @@ export function ProviderNormalEmptyView({
           <div>
             <span className="section-label">{source === "netease" ? "NETEASE CLOUD MUSIC" : "BILIBILI AUDIO / VIDEO"}</span>
             <h1>{likesOnly ? "喜欢的音乐" : SOURCE_LABELS[source]}</h1>
+            {sourceNavigation}
             <p>{likesOnly ? `随当前 ${SOURCE_LABELS[source]}账号同步` : "此来源搜索与个人曲库 · 切换来源不会打断当前播放"}</p>
           </div>
           <div className="playlist-detail__actions">
             <InspectorToggleButton open={inspector.inspectorOpen} onToggle={inspector.toggleInspector} />
           </div>
         </header>
-        {sourceNavigation}
         <div className="catalog-empty provider-empty-card">
           <p role="status">{statusMessage}</p>
           <span>在平台账号面板完成扫码或恢复登录后，即可浏览与管理此来源曲库。</span>
@@ -104,6 +110,7 @@ export function ProviderNormalEmptyView({
 }
 
 export interface ProviderNormalViewProps {
+  readonly hidden?: boolean;
   readonly id: NewProviderId;
   readonly status: Extract<ProviderSnapshot, { state: "ready" }>;
   readonly caps: ProviderCapabilities;
@@ -132,6 +139,8 @@ export interface ProviderNormalViewProps {
   readonly video: ProviderVideo | null;
   readonly pagedRowsCount: number;
   readonly rawMatchedRowsCount: number;
+  readonly artistRows: readonly ProviderArtist[];
+  readonly albumRows: readonly ProviderAlbum[];
   readonly containerRows: readonly ProviderContainer[];
   readonly visibleTrackRows: readonly ProviderTrack[];
   readonly videoRows: readonly ProviderVideo[];
@@ -155,6 +164,10 @@ export interface ProviderNormalViewProps {
   readonly orderedSelectedTracks: readonly ProviderTrack[];
   readonly orderedSelectedVideos: readonly ProviderVideo[];
   readonly searchHistoryEntries: readonly { query: string; type: ProviderSearchKind }[];
+  readonly newPlaylistName: string;
+  readonly armedDeleteId: string;
+  readonly suggestionKey: string;
+  readonly fetchSuggestions?: (keyword: string, generation: number) => Promise<{ readonly keyword: string; readonly items: readonly string[] }>;
   readonly formatDuration: (milliseconds: number) => string;
   readonly getArtworkTrack: (item: { id: string; title: string; artist: string; coverCacheKey?: string }) => ArtworkTrack;
   readonly onClearSearchHistory: () => void;
@@ -166,6 +179,11 @@ export interface ProviderNormalViewProps {
   readonly onFilterQueryChange: (value: string) => void;
   readonly onFilterResultPageChange: (nextPage: number) => void;
   readonly onOpenContainer: (row: ProviderContainer) => void;
+  readonly onOpenEntity: (entity: CatalogEntity) => void;
+  readonly onNewPlaylistNameChange: (value: string) => void;
+  readonly onCreatePlaylist: () => void;
+  readonly onDeletePlaylist: (row: ProviderContainer) => void;
+  readonly onCancelDelete: () => void;
   readonly onResolveLinkInput: () => void;
   readonly onHandleBack: () => void;
   readonly onCheckTrack: (track: ProviderTrack, position: number, checked: boolean) => void;
@@ -188,6 +206,7 @@ export interface ProviderNormalViewProps {
 
 export function ProviderNormalView(props: ProviderNormalViewProps) {
   const {
+    hidden = false,
     id,
     status,
     caps,
@@ -216,6 +235,8 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
     video,
     pagedRowsCount,
     rawMatchedRowsCount,
+    artistRows,
+    albumRows,
     containerRows,
     visibleTrackRows,
     videoRows,
@@ -239,6 +260,10 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
     orderedSelectedTracks,
     orderedSelectedVideos,
     searchHistoryEntries,
+    newPlaylistName,
+    armedDeleteId,
+    suggestionKey,
+    fetchSuggestions,
     formatDuration,
     getArtworkTrack,
     onClearSearchHistory,
@@ -250,6 +275,11 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
     onFilterQueryChange,
     onFilterResultPageChange,
     onOpenContainer,
+    onOpenEntity,
+    onNewPlaylistNameChange,
+    onCreatePlaylist,
+    onDeletePlaylist,
+    onCancelDelete,
     onResolveLinkInput,
     onHandleBack,
     onCheckTrack,
@@ -271,9 +301,20 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
   } = props;
 
   const inspector = useInspectorDrawer(false);
+  const isSearchTab = ["songs", "artists", "albums", "playlists", "videos"].includes(tab);
+  const canCreatePlaylist = id === "netease" && !container && !video && tab === "created" && caps.writeActions.includes("playlist.create");
+  const canDeletePlaylist = id === "netease" && caps.writeActions.includes("playlist.delete");
+  const containerOwnershipText = container
+    ? container.ownership === "created"
+      ? "自建"
+      : container.subscribed === false
+        ? "未收藏"
+        : "收藏"
+    : "";
 
   return (
     <section
+      hidden={hidden}
       id={embedded ? undefined : "main-content"}
       tabIndex={-1}
       className={embedded ? "provider-workspace provider-workspace--embedded" : "provider-workspace"}
@@ -305,11 +346,12 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                     ? "喜欢的音乐"
                     : `${SOURCE_LABELS[id]} · ${status.account.displayName}`}
             </h1>
+            {sourceNavigation}
             <p>
               {video
                 ? `${SOURCE_LABELS[id]} · ${status.account.displayName} · UP：${video.uploader} · ${parts?.total ?? "未知"} 个分 P · 无歌词为正常状态`
                 : container
-                  ? `${container.itemCount} ${id === "bilibili" ? "个视频" : "首歌曲"} · ${SOURCE_LABELS[id]}${container.ownership === "created" ? "自建" : "收藏"}${id === "bilibili" ? "收藏夹" : "歌单"}${container.description ? ` · ${container.description}` : ""}`
+                  ? `${container.itemCount} ${id === "bilibili" ? "个视频" : "首歌曲"} · ${SOURCE_LABELS[id]}${containerOwnershipText}${id === "bilibili" ? "收藏夹" : "歌单"}${container.description ? ` · ${container.description}` : ""}`
                   : likesOnly
                     ? `随当前${SOURCE_LABELS[id]}账号同步 · ${status.account.displayName}`
                     : "此来源搜索与个人曲库"}
@@ -357,7 +399,8 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                 {id === "netease" && ([true, false] as const)
                   .filter(subscribed =>
                     caps.writeActions.includes(subscribed ? "playlist.subscribe" : "playlist.unsubscribe") &&
-                    container.allowedActions.includes(subscribed ? "playlist.subscribe" : "playlist.unsubscribe"),
+                    container.allowedActions.includes(subscribed ? "playlist.subscribe" : "playlist.unsubscribe") &&
+                    (container.subscribed === undefined || container.subscribed !== subscribed),
                   )
                   .map(subscribed => (
                     <button
@@ -412,8 +455,6 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
           </div>
         </header>
 
-        {sourceNavigation}
-
         {!likesOnly && !container && !video && (
           <nav className="catalog-type-tabs provider-tabs" aria-label="此来源功能">
             {tabs.map(t => (
@@ -456,9 +497,9 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
           </label>
         )}
 
-        {!container && (["songs", "playlists", "videos"].includes(tab) || (id === "bilibili" && !video)) && (
+        {!container && (isSearchTab || (id === "bilibili" && !video)) && (
           <div className="provider-search-stack">
-            {["songs", "playlists", "videos"].includes(tab) && (
+            {isSearchTab && (
               <form
                 className="provider-search-form"
                 onSubmit={event => {
@@ -466,23 +507,27 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                   onSubmitSearch(input);
                 }}
               >
-                <label className="catalog-search">
-                  <Icon name="search" size={18} />
-                  <span className="sr-only">搜索关键词</span>
-                  <input
-                    aria-label="搜索关键词"
-                    value={input}
-                    maxLength={200}
-                    placeholder={
-                      tab === "playlists"
-                        ? "输入关键词搜索网易云歌单…"
-                        : tab === "videos"
-                          ? "输入关键词搜索 Bilibili 视频…"
-                          : "输入歌名、歌手或专辑并搜索…"
-                    }
-                    onChange={event => onInputChange(event.target.value)}
-                  />
-                </label>
+                <CatalogSearchInput
+                  value={input}
+                  onChange={onInputChange}
+                  onSubmit={value => onSubmitSearch(value)}
+                  active={!hidden}
+                  label="搜索关键词"
+                  suggestions={id === "netease" && Boolean(fetchSuggestions)}
+                  fetchSuggestions={fetchSuggestions}
+                  suggestionKey={suggestionKey}
+                  placeholder={
+                    tab === "artists"
+                      ? "输入关键词搜索网易云歌手…"
+                      : tab === "albums"
+                        ? "输入关键词搜索网易云专辑…"
+                        : tab === "playlists"
+                          ? "输入关键词搜索网易云歌单…"
+                          : tab === "videos"
+                            ? "输入关键词搜索 Bilibili 视频…"
+                            : "输入歌名、歌手或专辑并搜索…"
+                  }
+                />
                 <button className="text-button text-button--primary" type="submit" disabled={!input.trim()}>
                   搜索此来源
                 </button>
@@ -513,15 +558,42 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                 </button>
               </form>
             )}
-            {!video && ["songs", "playlists", "videos"].includes(tab) && (
+            {!video && isSearchTab && (
               <SearchHistoryList
                 entries={searchHistoryEntries.filter(entry => tabs.includes(entry.type))}
-                labels={{ songs: "歌曲", playlists: "歌单", videos: "视频" }}
+                labels={{ songs: "歌曲", artists: "歌手", albums: "专辑", playlists: "歌单", videos: "视频" }}
                 onSelect={entry => onSubmitSearch(entry.query, entry.type)}
                 onClear={onClearSearchHistory}
               />
             )}
           </div>
+        )}
+
+        {canCreatePlaylist && (
+          <form
+            className="playlist-create"
+            onSubmit={event => {
+              event.preventDefault();
+              onCreatePlaylist();
+            }}
+          >
+            <label htmlFor="netease-new-playlist-name">新建歌单</label>
+            <input
+              id="netease-new-playlist-name"
+              maxLength={100}
+              disabled={busy || Boolean(lastWrite)}
+              value={newPlaylistName}
+              placeholder="输入歌单名称"
+              onChange={event => onNewPlaylistNameChange(event.currentTarget.value)}
+            />
+            <button
+              className="text-button text-button--primary"
+              type="submit"
+              disabled={busy || Boolean(lastWrite) || !newPlaylistName.trim()}
+            >
+              创建
+            </button>
+          </form>
         )}
 
         {query && !container && !video && <p className="provider-query-summary">搜索结果：{query}</p>}
@@ -554,7 +626,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                 </button>
               </>
             )}
-            {(!((!container && !video && (tab === "created" || tab === "favorite")) || (containerRows.length > 0 && !visibleTrackRows.length && !showingVideos))) && (
+            {(!((!container && !video && (tab === "created" || tab === "favorite" || tab === "artists" || tab === "albums")) || ((containerRows.length > 0 || artistRows.length > 0 || albumRows.length > 0) && !visibleTrackRows.length && !showingVideos))) && (
               <>
                 <button
                   className="text-button text-button--primary"
@@ -649,7 +721,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
             <span>
               {inListSearching
                 ? "请尝试更换关键词，或清空搜索查看完整列表。"
-                : ["songs", "playlists", "videos"].includes(tab) && !container && !video
+                : isSearchTab && !container && !video
                   ? "输入关键词后点击“搜索此来源”发起查询。"
                   : "可切换上方分类标签或点击“刷新”重新读取。"}
             </span>
@@ -659,35 +731,102 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
               </button>
             )}
           </div>
-        ) : containerRows.length > 0 && !visibleTrackRows.length ? (
-          <div className="playlist-grid provider-container-grid">
-            {containerRows.map(row => (
-              <article className="playlist-card provider-container-card" key={row.id}>
-                <div className="provider-container-card__top">
+        ) : artistRows.length > 0 && !visibleTrackRows.length ? (
+          <ul className="catalog-entity-list">
+            {artistRows.map(artist => (
+              <li key={artist.id}>
+                <button
+                  type="button"
+                  className="catalog-entity-card"
+                  onClick={() => onOpenEntity(catalogEntityFromProviderArtist(artist))}
+                >
+                  <ArtistAvatar artist={artist} thumbnail />
+                  <span>
+                    <strong>{artist.name}</strong>
+                    <small>网易云歌手 · 查看热门歌曲与专辑</small>
+                  </span>
+                  <span aria-hidden="true">↗</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : albumRows.length > 0 && !visibleTrackRows.length ? (
+          <ul className="catalog-entity-list">
+            {albumRows.map(album => (
+              <li key={album.id}>
+                <button
+                  type="button"
+                  className="catalog-entity-card"
+                  onClick={() => onOpenEntity(catalogEntityFromProviderAlbum(album))}
+                >
                   <AlbumArtwork
                     compact
                     track={getArtworkTrack({
-                      id: row.id,
-                      title: row.title,
-                      artist: row.owner.id,
+                      id: album.id,
+                      title: album.title,
+                      artist: album.artist,
+                      coverCacheKey: album.coverCacheKey,
                     })}
                   />
-                  <span className="section-label">
-                    {row.ownership === "created" ? "CREATED" : row.ownership === "collected" ? "FAVORITE" : "PLAYLIST"}
+                  <span>
+                    <strong>{album.title}</strong>
+                    <small>{[album.artist, album.publishDate].filter(Boolean).join(" · ") || "网易云专辑"}</small>
                   </span>
-                </div>
-                <div className="provider-container-card__meta">
-                  <h3>{row.title}</h3>
-                  <p>
-                    {row.itemCount} 项 · {row.ownership === "created" ? "自建" : "收藏"} · {row.id}
-                  </p>
-                </div>
-                {row.description ? <p className="provider-container-card__desc">{row.description}</p> : null}
-                <button className="text-button text-button--primary" type="button" onClick={() => onOpenContainer(row)}>
-                  {row.kind === "favoriteFolder" ? "打开收藏夹" : "打开歌单"}
+                  <span aria-hidden="true">↗</span>
                 </button>
-              </article>
+              </li>
             ))}
+          </ul>
+        ) : containerRows.length > 0 && !visibleTrackRows.length ? (
+          <div className="playlist-grid provider-container-grid">
+            {containerRows.map(row => {
+              const showDelete = canDeletePlaylist && tab === "created" && row.ownership === "created" && row.owner.id === status.account.id && row.system !== true;
+              const isArmed = armedDeleteId === row.id;
+              return (
+                <article className="playlist-card provider-container-card" key={row.id}>
+                  <div className="provider-container-card__top">
+                    <AlbumArtwork
+                      compact
+                      track={getArtworkTrack({
+                        id: row.id,
+                        title: row.title,
+                        artist: row.owner.id,
+                      })}
+                    />
+                    <span className="section-label">
+                      {row.system ? "SYSTEM" : row.ownership === "created" ? "CREATED" : row.ownership === "collected" ? "FAVORITE" : "PLAYLIST"}
+                    </span>
+                  </div>
+                  <div className="provider-container-card__meta">
+                    <h3>{row.title}</h3>
+                    <p>
+                      {row.itemCount} 项 · {row.system ? "系统歌单" : row.ownership === "created" ? "自建" : row.subscribed === false ? "未收藏" : "收藏"} · {row.id}
+                    </p>
+                  </div>
+                  {row.description ? <p className="provider-container-card__desc">{row.description}</p> : null}
+                  <button className="text-button text-button--primary" type="button" onClick={() => onOpenContainer(row)}>
+                    {row.kind === "favoriteFolder" ? "打开收藏夹" : "打开歌单"}
+                  </button>
+                  {showDelete && (
+                    <div className="provider-buttons">
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={busy || Boolean(lastWrite)}
+                        onClick={() => onDeletePlaylist(row)}
+                      >
+                        {isArmed ? `确认删除 ${row.title}` : "删除歌单"}
+                      </button>
+                      {isArmed && (
+                        <button className="text-button" type="button" disabled={busy} onClick={onCancelDelete}>
+                          取消
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
           </div>
         ) : videoRows.length > 0 && !visibleTrackRows.length ? (
           <div className="catalog-table-wrap playlist-detail__table">
@@ -910,8 +1049,48 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                           {row.providerId === "bilibili" && <SourceBadge track={row} />}
                         </div>
                       </td>
-                      <td>{row.artist}</td>
-                      <td>{row.album}</td>
+                      <td onClick={e => e.stopPropagation()}>
+                        {id === "netease" && row.artists?.length ? (
+                          <span className="catalog-table__artists">
+                            {row.artists.map((artist, artistIndex) => (
+                              <span key={`${artist.id}:${artistIndex}`}>
+                                {artistIndex > 0 ? <span aria-hidden="true"> / </span> : null}
+                                {artist.id === "0" ? artist.name : (
+                                  <button
+                                    type="button"
+                                    className="catalog-table__artist"
+                                    aria-label={`查看歌手 ${artist.name}`}
+                                    onClick={() => onOpenEntity({ kind: "artist", id: artist.id, name: artist.name })}
+                                  >
+                                    {artist.name}
+                                  </button>
+                                )}
+                              </span>
+                            ))}
+                          </span>
+                        ) : row.artist}
+                      </td>
+                      <td onClick={e => e.stopPropagation()}>
+                        {id === "netease" && row.albumId ? (
+                          <button
+                            type="button"
+                            className="catalog-table__artist"
+                            aria-label={`查看专辑 ${row.album}`}
+                            onClick={() =>
+                              onOpenEntity({
+                                kind: "album",
+                                id: row.albumId!,
+                                title: row.album,
+                                publishDate: "",
+                                description: "",
+                                ...(row.coverCacheKey ? { coverCacheKey: row.coverCacheKey } : {}),
+                              })
+                            }
+                          >
+                            {row.album}
+                          </button>
+                        ) : row.album}
+                      </td>
                       <td>
                         <span className="quality-tag">{formatProviderAvailability(id, row.availability)}</span>
                       </td>
@@ -1022,12 +1201,48 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
             <>
               <h2>{inspectedTrack.title}</h2>
               <p className="provider-inspector__creator">
-                {inspectedTrack.creatorKind === "uploader" ? `UP 主 · ${inspectedTrack.artist}` : inspectedTrack.artist}
+                {inspectedTrack.creatorKind === "uploader"
+                  ? `UP 主 · ${inspectedTrack.artist}`
+                  : id === "netease" && inspectedTrack.artists?.length
+                    ? inspectedTrack.artists.map((artist, idx) => (
+                        <span key={`${artist.id}:${idx}`}>
+                          {idx > 0 ? " / " : null}
+                          {artist.id === "0" ? artist.name : (
+                            <button
+                              type="button"
+                              className="catalog-table__artist"
+                              onClick={() => onOpenEntity({ kind: "artist", id: artist.id, name: artist.name })}
+                            >
+                              {artist.name}
+                            </button>
+                          )}
+                        </span>
+                      ))
+                    : inspectedTrack.artist}
               </p>
               <dl>
                 <div>
                   <dt>{id === "bilibili" ? "所属视频" : "专辑"}</dt>
-                  <dd>{inspectedTrack.album}</dd>
+                  <dd>
+                    {id === "netease" && inspectedTrack.albumId ? (
+                      <button
+                        type="button"
+                        className="catalog-table__artist"
+                        onClick={() =>
+                          onOpenEntity({
+                            kind: "album",
+                            id: inspectedTrack.albumId!,
+                            title: inspectedTrack.album,
+                            publishDate: "",
+                            description: "",
+                            ...(inspectedTrack.coverCacheKey ? { coverCacheKey: inspectedTrack.coverCacheKey } : {}),
+                          })
+                        }
+                      >
+                        {inspectedTrack.album}
+                      </button>
+                    ) : inspectedTrack.album}
+                  </dd>
                 </div>
                 <div>
                   <dt>可用状态</dt>

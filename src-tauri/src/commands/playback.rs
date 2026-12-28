@@ -31,6 +31,26 @@ pub(crate) async fn radar_start(
 }
 
 #[tauri::command]
+pub(crate) async fn netease_fm_start(
+    state: State<'_, AppState>,
+    items: Vec<QueueTrack>,
+) -> Result<PlaybackSessionSnapshot, PublicError> {
+    let seed = playback_session::NeteaseFmSeed::new(items).map_err(crate::public_radar_error)?;
+    let session = state
+        .playback_session
+        .clone()
+        .ok_or_else(playback_unavailable)?;
+    let netease = state
+        .netease
+        .clone()
+        .ok_or_else(crate::provider_unavailable)?;
+    tauri::async_runtime::spawn_blocking(move || session.start_netease_fm(netease, seed))
+        .await
+        .map_err(|_| playback_unavailable())?
+        .map_err(crate::public_radar_error)
+}
+
+#[tauri::command]
 pub(crate) fn player_snapshot(state: State<'_, AppState>) -> Result<PlayerSnapshot, PublicError> {
     state
         .playback_session

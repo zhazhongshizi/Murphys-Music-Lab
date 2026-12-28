@@ -79,6 +79,7 @@ fn main() {
             "queue_enqueue",
             "queue_enqueue_many",
             "radar_start",
+            "netease_fm_start",
             "queue_enqueue_next",
             "playback_set_mv_lyric_offset",
             "settings_set_mv_fallback_enabled",

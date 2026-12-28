@@ -121,11 +121,82 @@ pub fn container_provider(id: &str) -> Result<ProviderId, InvalidIdentity> {
         _ => Err(InvalidIdentity),
     }
 }
+pub fn netease_artist(raw_id: &str) -> Result<String, InvalidIdentity> {
+    if decimal(raw_id) {
+        Ok(format!("netease:artist:{raw_id}"))
+    } else {
+        Err(InvalidIdentity)
+    }
+}
+pub fn netease_album(raw_id: &str) -> Result<String, InvalidIdentity> {
+    if decimal(raw_id) {
+        Ok(format!("netease:album:{raw_id}"))
+    } else {
+        Err(InvalidIdentity)
+    }
+}
+fn legacy_qq_entity_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with("local_")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+pub fn artist_provider(id: &str) -> Result<ProviderId, InvalidIdentity> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(InvalidIdentity);
+    }
+    let parts: Vec<_> = id.split(':').collect();
+    match parts.as_slice() {
+        ["netease", "artist", value] if decimal(value) => Ok(ProviderId::Netease),
+        [_] if legacy_qq_entity_id(id) => Ok(ProviderId::Qqmusic),
+        _ => Err(InvalidIdentity),
+    }
+}
+pub fn album_provider(id: &str) -> Result<ProviderId, InvalidIdentity> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(InvalidIdentity);
+    }
+    let parts: Vec<_> = id.split(':').collect();
+    match parts.as_slice() {
+        ["netease", "album", value] if decimal(value) => Ok(ProviderId::Netease),
+        [_] if legacy_qq_entity_id(id) => Ok(ProviderId::Qqmusic),
+        _ => Err(InvalidIdentity),
+    }
+}
+pub fn bookmark_provider(kind: &str, id: &str) -> Result<ProviderId, InvalidIdentity> {
+    match kind {
+        "artist" => artist_provider(id),
+        "album" => album_provider(id),
+        _ => Err(InvalidIdentity),
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
+    #[test]
+    fn entity_and_bookmark_identities_distinguish_qq_and_netease_strictly() {
+        assert_eq!(netease_artist("6452").unwrap(), "netease:artist:6452");
+        assert_eq!(netease_album("34501").unwrap(), "netease:album:34501");
+        assert!(netease_artist("0").is_err());
+        assert!(netease_album("01").is_err());
+        assert_eq!(artist_provider("0025NhlN2yWrP4"), Ok(ProviderId::Qqmusic));
+        assert_eq!(artist_provider("netease:artist:6452"), Ok(ProviderId::Netease));
+        assert!(artist_provider("netease:album:6452").is_err());
+        assert!(artist_provider("local_abc").is_err());
+        assert_eq!(album_provider("003RMaRI1iFoYd"), Ok(ProviderId::Qqmusic));
+        assert_eq!(album_provider("netease:album:34501"), Ok(ProviderId::Netease));
+        assert!(album_provider("netease:artist:34501").is_err());
+        assert_eq!(bookmark_provider("artist", "netease:artist:6452"), Ok(ProviderId::Netease));
+        assert_eq!(bookmark_provider("album", "netease:album:34501"), Ok(ProviderId::Netease));
+        assert_eq!(bookmark_provider("artist", "artist1"), Ok(ProviderId::Qqmusic));
+        assert!(bookmark_provider("artist", "netease:album:34501").is_err());
+        assert!(bookmark_provider("album", "netease:artist:6452").is_err());
+        assert!(bookmark_provider("playlist", "netease:playlist:1").is_err());
+    }
     #[test]
     fn old_bilibili_queue_items_get_the_same_video_cover_without_rewriting_storage() {
         let raw = serde_json::json!({"id":"bilibili:video:BV17x411w7KC:123","coverCacheKey":null});

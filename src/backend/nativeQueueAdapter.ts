@@ -209,6 +209,16 @@ export async function nativeStartRadar({ items, sourcePage, hasMore }: RadarSeed
   return parsePlaybackSessionSnapshot(await invoke("radar_start", { items: normalized, sourcePage, hasMore }));
 }
 
+export interface NeteaseFmSeed {
+  readonly items: readonly QueueTrack[];
+}
+
+export async function nativeStartNeteaseFm({ items }: NeteaseFmSeed): Promise<PlaybackSessionSnapshot> {
+  const normalized = normalizeItems(items);
+  if (normalized.length > 100 || normalized.some(item => item.providerId !== "netease")) return invalid();
+  return parsePlaybackSessionSnapshot(await invoke("netease_fm_start", { items: normalized }));
+}
+
 export async function nativeQueueReplace(items: readonly QueueTrack[]): Promise<QueueSnapshot> {
   const normalized = normalizeItems(items);
   return parseQueueSnapshot(await invoke(QUEUE_COMMANDS.replace, { items: normalized }));

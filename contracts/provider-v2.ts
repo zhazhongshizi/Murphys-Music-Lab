@@ -7,6 +7,42 @@ export type RawWriteItem = { readonly kind: "song"; readonly songId: string }
   | { readonly kind: "video"; readonly bvid: string };
 export interface PrivateCredential { readonly version: 1; readonly providerId: NewProviderId; readonly payload: string }
 export interface PrivateAccount { readonly id: string; readonly displayName: string }
+export interface PrivateArtistRef {
+  readonly id: string;
+  readonly name: string;
+}
+export interface PrivateArtist {
+  readonly id: string;
+  readonly name: string;
+  readonly avatarUrl: string | null;
+  readonly description: string;
+}
+export interface PrivateAlbum {
+  readonly id: string;
+  readonly title: string;
+  readonly artist: string;
+  readonly artists: readonly PrivateArtistRef[];
+  readonly publishDate: string;
+  readonly description: string;
+  readonly coverUrl: string | null;
+  readonly trackCount: number | null;
+}
+export interface PrivateAlbumDetail {
+  readonly album: PrivateAlbum;
+  readonly tracks: readonly PrivateTrack[];
+}
+export interface PrivateRecommendedPlaylist {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly coverUrl: string | null;
+  readonly itemCount: number;
+  readonly playCount: number;
+}
+export interface PrivateSuggestions {
+  readonly keyword: string;
+  readonly items: readonly string[];
+}
 export interface PrivateTrack {
   readonly ref: RawTrackRef;
   readonly title: string;
@@ -17,6 +53,8 @@ export interface PrivateTrack {
   readonly coverUrl: string | null;
   readonly availability: ProviderAvailability;
   readonly video?: VideoPartMetadata;
+  readonly artists?: readonly PrivateArtistRef[];
+  readonly albumId?: string;
 }
 export interface PrivateVideo {
   readonly bvid: string; readonly aid: string; readonly title: string; readonly uploader: string;
@@ -27,13 +65,15 @@ export interface PrivateContainer {
   readonly id: string; readonly kind: "playlist" | "favoriteFolder";
   readonly ownership: "created" | "collected"; readonly ownerId: string;
   readonly title: string; readonly description: string; readonly itemCount: number;
-  readonly allowedActions: readonly Exclude<ProviderWriteAction, "playlist.create" | "playlist.delete">[];
+  readonly allowedActions: readonly ProviderWriteAction[];
+  readonly subscribed?: boolean;
+  readonly system?: boolean;
 }
 export interface PrivateCapabilities {
   readonly loginMethods: readonly "qr"[];
-  readonly searchKinds: readonly ("songs" | "playlists" | "videos")[];
+  readonly searchKinds: readonly ("songs" | "artists" | "albums" | "playlists" | "videos")[];
   readonly libraryKinds: readonly ("created" | "favorite" | "likes")[];
-  readonly writeActions: PrivateContainer["allowedActions"];
+  readonly writeActions: readonly ProviderWriteAction[];
   readonly lyrics: boolean; readonly qualities: readonly ProviderQuality[];
 }
 type Empty = Record<string, never>;
@@ -53,9 +93,20 @@ export interface RequestParams {
   "auth.credential.refresh": Empty;
   "auth.logout": Empty;
   "search.songs": Search;
+  "search.suggest": { readonly keyword: string };
+  "search.artists": Search;
+  "search.albums": Search;
   "search.playlists": Search;
   "search.videos": Search;
   "song.detail": { readonly songId: string };
+  "artist.detail": { readonly artistId: string };
+  "artist.songs": Paging & { readonly artistId: string };
+  "artist.albums": Paging & { readonly artistId: string };
+  "album.detail": { readonly albumId: string };
+  "discover.newSongs": Empty;
+  "recommend.songs": Empty;
+  "recommend.playlists": Paging;
+  "recommend.personalFm": Empty;
   "video.resolve": { readonly input: string };
   "video.parts": Paging & { readonly bvid: string };
   "library.containers": Paging & { readonly kind: "created" | "favorite" };
@@ -64,11 +115,13 @@ export interface RequestParams {
   "library.likes": Paging;
   "library.likeIds": Empty;
   "library.container": { readonly containerId: string };
-  "library.verify": { [M in "library.setLiked" | "library.setSubscribed" | "library.addItems" | "library.removeItems"]: { readonly method: M; readonly params: RequestParams[M] } }["library.setLiked" | "library.setSubscribed" | "library.addItems" | "library.removeItems"];
+  "library.verify": { [M in "library.setLiked" | "library.setSubscribed" | "library.addItems" | "library.removeItems" | "library.createPlaylist" | "library.deletePlaylist"]: { readonly method: M; readonly params: RequestParams[M] } }["library.setLiked" | "library.setSubscribed" | "library.addItems" | "library.removeItems" | "library.createPlaylist" | "library.deletePlaylist"];
   "library.setLiked": { readonly songId: string; readonly liked: boolean };
   "library.setSubscribed": { readonly containerId: string; readonly subscribed: boolean };
   "library.addItems": WriteItems;
   "library.removeItems": WriteItems;
+  "library.createPlaylist": { readonly name: string };
+  "library.deletePlaylist": { readonly containerId: string };
   "lyrics.get": { readonly songId: string };
   "subtitles.get": { readonly track: { readonly kind: "videoPart"; readonly bvid: string; readonly cid: string } };
   "playback.resolve": { readonly track: RawTrackRef; readonly preferredQuality: ProviderQuality };
@@ -85,9 +138,20 @@ export interface ResultMap {
   "auth.credential.refresh": { readonly account: PrivateAccount; readonly credential: PrivateCredential };
   "auth.logout": { readonly upstreamRevoked: boolean };
   "search.songs": PrivatePage<PrivateTrack>;
+  "search.suggest": PrivateSuggestions;
+  "search.artists": PrivatePage<PrivateArtist>;
+  "search.albums": PrivatePage<PrivateAlbum>;
   "search.playlists": PrivatePage<PrivateContainer>;
   "search.videos": PrivatePage<PrivateVideo>;
   "song.detail": PrivateTrack;
+  "artist.detail": PrivateArtist;
+  "artist.songs": PrivatePage<PrivateTrack>;
+  "artist.albums": PrivatePage<PrivateAlbum>;
+  "album.detail": PrivateAlbumDetail;
+  "discover.newSongs": PrivatePage<PrivateTrack>;
+  "recommend.songs": PrivatePage<PrivateTrack> & { readonly date: string };
+  "recommend.playlists": PrivatePage<PrivateRecommendedPlaylist>;
+  "recommend.personalFm": PrivatePage<PrivateTrack>;
   "video.resolve": PrivateVideo;
   "video.parts": PrivatePage<PrivateTrack> & { readonly bvid: string };
   "library.containers": PrivatePage<PrivateContainer>;
@@ -101,6 +165,8 @@ export interface ResultMap {
   "library.setSubscribed": ProviderWriteReceipt;
   "library.addItems": ProviderWriteReceipt;
   "library.removeItems": ProviderWriteReceipt;
+  "library.createPlaylist": ProviderWriteReceipt;
+  "library.deletePlaylist": ProviderWriteReceipt;
   "lyrics.get": { readonly songId: string; readonly original: string | null; readonly translation: string | null; readonly romanization: string | null; readonly wordTimed?: string | null };
   "subtitles.get": {
     readonly track: RawTrackRef;

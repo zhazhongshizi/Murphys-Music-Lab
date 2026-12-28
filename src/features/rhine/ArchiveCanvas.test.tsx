@@ -287,6 +287,25 @@ it("unchanged history polling retains its archive scene and cover atlas", async 
   expect(mock.cover).toHaveBeenCalledTimes(1);
 });
 
+it("requests NetEase history thumbnails but keeps the playback deck and other sources on their original keys", async () => {
+  scheduler(); mock.load.mockResolvedValue(undefined);
+  mock.cover.mockResolvedValue({ mimeType: "image/png", bytes: [1] });
+  vi.stubGlobal("URL", class extends URL { static createObjectURL() { return "blob:cover"; } static revokeObjectURL() {} });
+  vi.stubGlobal("Image", class { src = ""; decode() { return Promise.resolve(); } });
+  const key = "ne_" + "c".repeat(64);
+  const track = { id: "ne-song", title: "Netease", artist: "A", coverCacheKey: key };
+  const qq = { id: "qq-song", title: "QQ", artist: "B", coverCacheKey: "qq-cover" };
+  const props = { count: 2, selected: 0, detail: false, active: true, onSelect: () => {} };
+  const history = render(<ArchiveCanvas {...props} archiveTracks={[track, qq]} />);
+  await waitFor(() => expect(archiveMock.cover).toHaveBeenCalledTimes(2));
+  expect(mock.cover.mock.calls).toEqual([[key + "_300"], ["qq-cover"]]);
+  history.unmount();
+  mock.cover.mockClear();
+  render(<ArchiveCanvas {...props} deck track={track} />);
+  await waitFor(() => expect(mock.setTrack).toHaveBeenLastCalledWith("Netease", "A", expect.anything()));
+  expect(mock.cover.mock.calls).toEqual([[key]]);
+});
+
 it("history page changes reject late artwork and preserve the existing archive selection scene", async () => {
   scheduler(); mock.load.mockResolvedValueOnce(undefined);
   let resolve!: (payload: { mimeType: string; bytes: number[] }) => void;

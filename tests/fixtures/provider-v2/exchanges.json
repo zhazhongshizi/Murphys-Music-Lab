@@ -967,5 +967,462 @@
       },
       "warnings": []
     }
+  },
+  {
+    "name": "netease.search.suggest",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-search-suggest",
+      "method": "search.suggest",
+      "params": {
+        "keyword": "晴天"
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-search-suggest",
+      "ok": true,
+      "result": {
+        "keyword": "晴天",
+        "items": [
+          "晴天",
+          "晴天 周杰伦"
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.search.artists",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-search-artists",
+      "method": "search.artists",
+      "params": {
+        "keyword": "林间",
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-search-artists",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "id": "6452",
+            "name": "林间电台",
+            "avatarUrl": null,
+            "description": ""
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.search.albums",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-search-albums",
+      "method": "search.albums",
+      "params": {
+        "keyword": "温室",
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-search-albums",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "id": "34501",
+            "title": "温室唱片",
+            "artist": "林间电台",
+            "artists": [
+              {
+                "id": "6452",
+                "name": "林间电台"
+              }
+            ],
+            "publishDate": "2024-05-01",
+            "description": "",
+            "coverUrl": null,
+            "trackCount": 10
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.artist.detail",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-artist-detail",
+      "method": "artist.detail",
+      "params": {
+        "artistId": "6452"
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-artist-detail",
+      "ok": true,
+      "result": {
+        "id": "6452",
+        "name": "林间电台",
+        "avatarUrl": null,
+        "description": "简介正文"
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.artist.songs",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-artist-songs",
+      "method": "artist.songs",
+      "params": {
+        "artistId": "6452",
+        "page": 1,
+        "pageSize": 30
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-artist-songs",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "ref": {
+              "kind": "song",
+              "songId": "123"
+            },
+            "title": "纸月光",
+            "artist": "林间电台",
+            "creatorKind": "artist",
+            "album": "温室唱片",
+            "durationMs": 180000,
+            "coverUrl": null,
+            "availability": "unknown",
+            "artists": [
+              {
+                "id": "6452",
+                "name": "林间电台"
+              }
+            ],
+            "albumId": "34501"
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.artist.albums",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-artist-albums",
+      "method": "artist.albums",
+      "params": {
+        "artistId": "6452",
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-artist-albums",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "id": "34501",
+            "title": "温室唱片",
+            "artist": "林间电台",
+            "artists": [
+              {
+                "id": "6452",
+                "name": "林间电台"
+              }
+            ],
+            "publishDate": "2024-05-01",
+            "description": "",
+            "coverUrl": null,
+            "trackCount": 10
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.album.detail",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-album-detail",
+      "method": "album.detail",
+      "params": {
+        "albumId": "34501"
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-album-detail",
+      "ok": true,
+      "result": {
+        "album": {
+          "id": "34501",
+          "title": "温室唱片",
+          "artist": "林间电台",
+          "artists": [
+            {
+              "id": "6452",
+              "name": "林间电台"
+            }
+          ],
+          "publishDate": "2024-05-01",
+          "description": "专辑简介",
+          "coverUrl": null,
+          "trackCount": 1
+        },
+        "tracks": [
+          {
+            "ref": {
+              "kind": "song",
+              "songId": "123"
+            },
+            "title": "纸月光",
+            "artist": "林间电台",
+            "creatorKind": "artist",
+            "album": "温室唱片",
+            "durationMs": 180000,
+            "coverUrl": null,
+            "availability": "unknown",
+            "artists": [
+              {
+                "id": "6452",
+                "name": "林间电台"
+              }
+            ],
+            "albumId": "34501"
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.discover.newSongs",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-discover-new",
+      "method": "discover.newSongs",
+      "params": {}
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-discover-new",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "ref": {
+              "kind": "song",
+              "songId": "123"
+            },
+            "title": "新歌一",
+            "artist": "林间电台",
+            "creatorKind": "artist",
+            "album": "温室唱片",
+            "durationMs": 180000,
+            "coverUrl": null,
+            "availability": "unknown"
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.recommend.songs",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-recommend-songs",
+      "method": "recommend.songs",
+      "params": {}
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-recommend-songs",
+      "ok": true,
+      "result": {
+        "date": "2026-12-28",
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "ref": {
+              "kind": "song",
+              "songId": "123"
+            },
+            "title": "日推一",
+            "artist": "林间电台",
+            "creatorKind": "artist",
+            "album": "温室唱片",
+            "durationMs": 180000,
+            "coverUrl": null,
+            "availability": "unknown"
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.recommend.playlists",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-recommend-playlists",
+      "method": "recommend.playlists",
+      "params": {
+        "page": 1,
+        "pageSize": 20
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-recommend-playlists",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": false,
+        "total": 1,
+        "items": [
+          {
+            "id": "77",
+            "title": "每日精选歌单",
+            "description": "推荐理由",
+            "coverUrl": null,
+            "itemCount": 30,
+            "playCount": 120000
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.recommend.personalFm",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-personal-fm",
+      "method": "recommend.personalFm",
+      "params": {}
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-personal-fm",
+      "ok": true,
+      "result": {
+        "page": 1,
+        "hasMore": true,
+        "total": null,
+        "items": [
+          {
+            "ref": {
+              "kind": "song",
+              "songId": "123"
+            },
+            "title": "FM 曲目",
+            "artist": "林间电台",
+            "creatorKind": "artist",
+            "album": "温室唱片",
+            "durationMs": 180000,
+            "coverUrl": null,
+            "availability": "unknown"
+          }
+        ]
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.library.createPlaylist",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-create-playlist",
+      "method": "library.createPlaylist",
+      "params": {
+        "name": "通勤歌单"
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-create-playlist",
+      "ok": true,
+      "result": {
+        "status": "applied",
+        "affectedCount": null
+      },
+      "warnings": []
+    }
+  },
+  {
+    "name": "netease.library.deletePlaylist",
+    "providerId": "netease",
+    "request": {
+      "v": 2,
+      "id": "parity-delete-playlist",
+      "method": "library.deletePlaylist",
+      "params": {
+        "containerId": "77"
+      }
+    },
+    "response": {
+      "v": 2,
+      "id": "parity-delete-playlist",
+      "ok": true,
+      "result": {
+        "status": "verificationPending",
+        "affectedCount": null
+      },
+      "warnings": []
+    }
   }
 ]

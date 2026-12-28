@@ -81,6 +81,10 @@ pub struct CoverResponse {
 }
 
 pub trait CoverTransport: Send + Sync {
+    fn limited(&self) -> bool { false }
+    fn fetch_netease(&self, url: &Url, allowed: &dyn Fn() -> bool, _thumbnail: bool) -> Result<CoverResponse, CoverError> {
+        self.fetch_while(url, allowed)
+    }
     fn fetch(&self, url: &Url) -> Result<CoverResponse, CoverError>;
     fn fetch_while(&self, url: &Url, allowed: &dyn Fn() -> bool) -> Result<CoverResponse, CoverError> {
         if !allowed() { return Err(CoverError::CoverUnavailable); }
@@ -96,6 +100,9 @@ struct ReqwestCoverTransport {
     budget: Arc<MediaBudget>,
     active: Mutex<()>,
     preload: Mutex<()>,
+    netease_large: Mutex<()>,
+    netease_list: [Mutex<()>; 3],
+    next_list: std::sync::atomic::AtomicUsize,
 }
 
 impl ReqwestCoverTransport {
@@ -104,12 +111,19 @@ impl ReqwestCoverTransport {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(65))
             .build()
-            .map(|client| Self { client, budget, active: Mutex::new(()), preload: Mutex::new(()) })
+            .map(|client| Self { client, budget, active: Mutex::new(()), preload: Mutex::new(()),
+                netease_large: Mutex::new(()), netease_list: Default::default(), next_list: Default::default() })
             .map_err(|_| CoverError::NetworkUnavailable)
     }
 }
 
 impl CoverTransport for ReqwestCoverTransport {
+    fn limited(&self) -> bool { self.budget.is_limited() }
+
+    fn fetch_netease(&self, url: &Url, allowed: &dyn Fn() -> bool, thumbnail: bool) -> Result<CoverResponse, CoverError> {
+        self.download(url, allowed, self.netease_lane(thumbnail))
+    }
+
     fn fetch(&self, url: &Url) -> Result<CoverResponse, CoverError> {
         self.fetch_while(url, &|| true)
     }
@@ -126,8 +140,24 @@ impl CoverTransport for ReqwestCoverTransport {
 }
 
 impl ReqwestCoverTransport {
+    fn netease_lane(&self, thumbnail: bool) -> &Mutex<()> {
+        if self.limited() {
+            &self.active
+        } else if thumbnail {
+            let index = self.next_list.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            &self.netease_list[index % self.netease_list.len()]
+        } else {
+            &self.netease_large
+        }
+    }
+
     fn download(&self, url: &Url, allowed: &dyn Fn() -> bool, lane: &Mutex<()>) -> Result<CoverResponse, CoverError> {
         let _active = lane.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A request queued before game mode was enabled must rejoin its shared lane.
+        if !std::ptr::eq(lane, &self.active) && !std::ptr::eq(lane, &self.preload) && self.limited() {
+            drop(_active);
+            return self.fetch_while(url, allowed);
+        }
         if !self.budget.reserve_blocking(BURST, allowed) { return Err(CoverError::CoverUnavailable); }
         let mut response = self
             .client
@@ -255,6 +285,9 @@ impl CoverService {
     }
 
     pub fn get_artist(&self, raw_key: &str) -> Result<CoverPayload, CoverError> {
+        if raw_key.starts_with("ne_") {
+            return self.get_with_kind(CoverKind::Netease, raw_key);
+        }
         self.get_with_kind(CoverKind::Artist, raw_key)
     }
 
@@ -296,6 +329,9 @@ impl CoverService {
     }
 
     pub fn get_playlist(&self, raw_key: &str) -> Result<CoverPayload, CoverError> {
+        if raw_key.starts_with("ne_") {
+            return self.get_with_kind(CoverKind::Netease, raw_key);
+        }
         self.get_with_kind(CoverKind::Playlist, raw_key)
     }
 
@@ -343,7 +379,7 @@ impl CoverService {
         result
     }
 
-    fn lookup(&self, kind: CoverKind, key: &str, allowed: &dyn Fn() -> bool, speculative: bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
+    fn read_cached_entry(&self, kind: CoverKind, key: &str) -> Result<Option<CoverPayload>, CoverError> {
         let cache_path = self.cache_path(kind, key);
         if cache_path.is_file() {
             match read_cached(&cache_path) {
@@ -353,7 +389,7 @@ impl CoverService {
                         index.insert(cache_path.clone(), (payload.bytes.len() as u64, now));
                     }
                     touch(&cache_path);
-                    return Ok(payload);
+                    return Ok(Some(payload));
                 }
                 Err(CoverError::UnsupportedImage | CoverError::ImageTooLarge) => {
                     let _ = fs::remove_file(&cache_path);
@@ -361,18 +397,48 @@ impl CoverService {
                 Err(error) => return Err(error),
             }
         }
+        Ok(None)
+    }
+
+    fn lookup(&self, kind: CoverKind, key: &str, allowed: &dyn Fn() -> bool, speculative: bool, source: impl FnOnce() -> Result<TrustedRemoteUrl, CoverError>) -> Result<CoverPayload, CoverError> {
+        if let Some(payload) = self.read_cached_entry(kind, key)? { return Ok(payload); }
 
         if !allowed() { return Err(CoverError::CoverUnavailable); }
-        let mut target = source()?;
+        let mut target = match source() {
+            Ok(target) => target,
+            Err(CoverError::CoverUnavailable) if kind == CoverKind::Netease && key.ends_with("_300") => {
+                // A bookmark may retain only the original digest after a restart.
+                // Reuse validated disk data only; never relabel it as a thumbnail
+                // or fetch an unregistered URL.
+                let original = key.strip_suffix("_300").expect("thumbnail suffix");
+                return self.read_cached_entry(kind, original)?.ok_or(CoverError::CoverUnavailable);
+            }
+            Err(error) => return Err(error),
+        };
+        let mut retried = false;
         for redirect_count in 0..=MAX_REDIRECTS {
             let url = target.expose_to_trusted_backend();
-            let response = if speculative {
+            let response = if kind == CoverKind::Netease && !speculative {
+                let thumbnail = key.ends_with("_300");
+                let first = self.transport.fetch_netease(url, allowed, thumbnail);
+                let transient = matches!(&first, Err(CoverError::NetworkUnavailable))
+                    || matches!(&first, Ok(r) if matches!(r.status, 502..=504));
+                if transient && !retried && !self.transport.limited() && allowed() {
+                    retried = true;
+                    std::thread::sleep(Duration::from_millis(200));
+                    if self.transport.limited() || !allowed() { return first.and(Err(CoverError::CoverUnavailable)); }
+                    // Recheck after any lane/budget wait as well as before
+                    // entering the transport: game mode must not dispatch retries.
+                    self.transport.fetch_netease(url, &|| allowed() && !self.transport.limited(), thumbnail)?
+                } else { first? }
+            } else if speculative {
                 self.transport.fetch_preload(url, allowed)?
             } else {
                 self.transport.fetch_while(url, allowed)?
             };
             if (200..300).contains(&response.status) {
-                let payload = validate_image(response.content_type.as_deref(), response.body)?;
+                let declared = response.content_type.as_deref().map(|value| (kind, value));
+                let payload = validate_image(declared, response.body)?;
                 if allowed() { let _ = self.write_cached(kind, key, &payload); }
                 return Ok(payload);
             }
@@ -423,12 +489,22 @@ impl CoverService {
 
     fn trusted_url(&self, kind: CoverKind, key: &str) -> Result<TrustedRemoteUrl, CoverError> {
         let value = if matches!(kind, CoverKind::Playlist | CoverKind::Netease) {
-            self.playlist_urls
+            let lookup_key = if kind == CoverKind::Netease { key.strip_suffix("_300").unwrap_or(key) } else { key };
+            let original = self.playlist_urls
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .to_back(key)
-                .map(|url| url.clone())
-                .ok_or(CoverError::CoverUnavailable)?
+                .to_back(lookup_key)
+                .cloned()
+                .ok_or(CoverError::CoverUnavailable)?;
+            if kind == CoverKind::Netease {
+                let mut url = Url::parse(&original).map_err(|_| CoverError::UnsafeUrl)?;
+                let size = if lookup_key != key { "300y300" } else { "800y800" };
+                // Leave opaque/signed queries intact.
+                if url.query_pairs().all(|(name, _)| name == "param") {
+                    url.query_pairs_mut().clear().append_pair("param", size);
+                }
+                url.to_string()
+            } else { original }
         } else {
             format!("{}{key}.jpg", kind.url_prefix())
         };
@@ -535,7 +611,7 @@ fn read_cached(path: &Path) -> Result<CoverPayload, CoverError> {
     validate_image(None, bytes)
 }
 
-fn validate_image(content_type: Option<&str>, bytes: Vec<u8>) -> Result<CoverPayload, CoverError> {
+fn validate_image(declared: Option<(CoverKind, &str)>, bytes: Vec<u8>) -> Result<CoverPayload, CoverError> {
     if bytes.len() > MAX_COVER_BYTES {
         return Err(CoverError::ImageTooLarge);
     }
@@ -548,15 +624,19 @@ fn validate_image(content_type: Option<&str>, bytes: Vec<u8>) -> Result<CoverPay
     } else {
         return Err(CoverError::UnsupportedImage);
     };
-    if let Some(content_type) = content_type {
+    if let Some((kind, content_type)) = declared {
         let normalized = content_type
             .split(';')
             .next()
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
-        let matches =
-            normalized == mime_type || (mime_type == "image/jpeg" && normalized == "image/jpg");
+        // NetEase sometimes serves PNG bytes with a JPEG header, even for thumbnails.
+        let matches = normalized == mime_type
+            || (mime_type == "image/jpeg" && normalized == "image/jpg")
+            || (kind == CoverKind::Netease
+                && mime_type == "image/png"
+                && matches!(normalized.as_str(), "image/jpg" | "image/jpeg"));
         if !matches {
             return Err(CoverError::UnsupportedImage);
         }
@@ -601,6 +681,7 @@ mod tests {
     struct FakeTransport {
         responses: Mutex<Vec<CoverResponse>>,
         calls: Mutex<Vec<String>>,
+        limited: bool,
     }
 
     impl FakeTransport {
@@ -608,11 +689,14 @@ mod tests {
             Self {
                 responses: Mutex::new(responses),
                 calls: Mutex::new(Vec::new()),
+                limited: false,
             }
         }
     }
 
     impl CoverTransport for FakeTransport {
+        fn limited(&self) -> bool { self.limited }
+
         fn fetch(&self, url: &Url) -> Result<CoverResponse, CoverError> {
             self.calls.lock().expect("calls").push(url.to_string());
             self.responses
@@ -743,9 +827,191 @@ mod tests {
         let key = service.register_netease(url).unwrap();
         assert!(key.starts_with("ne_"));
         assert!(service.get(&key).is_ok());
-        assert_eq!(*transport.calls.lock().unwrap(), vec![url.to_owned()]);
+        assert!(service.get_artist(&key).is_ok());
+        assert!(service.get_playlist(&key).is_ok());
+        assert_eq!(*transport.calls.lock().unwrap(), vec![format!("{url}?param=800y800")]);
         assert!(service.register_netease("https://evil.example/a.jpg").is_none());
         assert!(service.register_netease("http://p1.music.126.net/a.jpg").is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_netease_accepts_png_mislabeled_as_jpeg_and_caches_as_png() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = png.into_inner();
+        let root = root("netease-png");
+        let transport = Arc::new(FakeTransport::new(
+            ["image/jpeg", "image/jpg"].into_iter().map(|header| CoverResponse {
+                content_type: Some(header.to_owned()),
+                body: bytes.clone(),
+                ..jpeg_response()
+            }).collect(),
+        ));
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let key = service.register_netease("https://p4.music.126.net/test.jpg").unwrap();
+        for variant in [format!("{key}_300"), key] {
+            let payload = service.get(&variant).unwrap();
+            assert_eq!(payload.mime_type, "image/png");
+            assert_eq!(payload.bytes, bytes);
+            assert_eq!(service.get(&variant).unwrap(), payload);
+        }
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+        for kind in [CoverKind::Album, CoverKind::Artist, CoverKind::Playlist, CoverKind::Bilibili] {
+            for header in ["image/jpg", "image/jpeg"] {
+                assert_eq!(validate_image(Some((kind, header)), bytes.clone()), Err(CoverError::UnsupportedImage));
+            }
+        }
+        let ne = CoverKind::Netease;
+        assert_eq!(validate_image(Some((ne, "text/html")), bytes.clone()), Err(CoverError::UnsupportedImage));
+        assert_eq!(validate_image(Some((ne, "image/jpg")), b"not an image".to_vec()), Err(CoverError::UnsupportedImage));
+        let mut oversized = bytes;
+        oversized.resize(MAX_COVER_BYTES + 1, 0);
+        assert_eq!(validate_image(Some((ne, "image/jpg")), oversized), Err(CoverError::ImageTooLarge));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn netease_thumbnail_has_separate_cache_and_retries_only_transient_errors() {
+        let root = root("ne-thumbnail");
+        let transport = Arc::new(FakeTransport::new(vec![
+            CoverResponse { status: 403, ..jpeg_response() },
+            jpeg_response(), jpeg_response(), CoverResponse { status: 503, ..jpeg_response() },
+        ]));
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let url = "https://p1.music.126.net/test.jpg";
+        let key = service.register_netease(&format!("{url}?param=50y50")).unwrap();
+        let small = format!("{key}_300");
+        service.get(&small).unwrap();
+        service.get(&small).unwrap();
+        service.get(&key).unwrap();
+        let other = service.register_netease("https://p2.music.126.net/b.jpg").unwrap();
+        assert_eq!(service.get(&other), Err(CoverError::CoverUnavailable));
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0], format!("{url}?param=300y300"));
+        assert_eq!(calls[1], calls[0]);
+        assert_eq!(calls[2], format!("{url}?param=800y800"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn netease_thumbnail_uses_legacy_cached_image_after_restart_until_url_is_registered() {
+        let root = root("ne-offline-thumbnail");
+        let url = "https://p1.music.126.net/old.jpg";
+        let old = CoverService::with_parts(root.clone(), Arc::new(PublicResolver),
+            Arc::new(FakeTransport::new(vec![]))).unwrap();
+        let key = old.register_netease(url).unwrap();
+        let original = validate_image(None, jpeg_response().body).unwrap();
+        old.write_cached(CoverKind::Netease, &key, &original).unwrap();
+        drop(old);
+
+        let transport = Arc::new(FakeTransport::new(vec![jpeg_response()]));
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let small = format!("{key}_300");
+        assert_eq!(service.get(&small), Ok(original.clone()));
+        assert!(transport.calls.lock().unwrap().is_empty());
+        assert!(!service.cache_path(CoverKind::Netease, &small).exists());
+        assert_eq!(service.register_netease(url).as_deref(), Some(key.as_str()));
+        assert!(service.get(&small).is_ok());
+        assert_eq!(*transport.calls.lock().unwrap(), vec![format!("{url}?param=300y300")]);
+        assert!(service.cache_path(CoverKind::Netease, &small).is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn netease_lanes_keep_large_foreground_separate_and_return_to_game_budget() {
+        let budget = Arc::new(MediaBudget::default());
+        let transport = ReqwestCoverTransport::new(budget.clone()).unwrap();
+        for _ in 0..2 {
+            for lane in &transport.netease_list {
+                assert!(std::ptr::eq(transport.netease_lane(true), lane));
+            }
+        }
+        assert!(std::ptr::eq(transport.netease_lane(false), &transport.netease_large));
+        budget.set_rate(16_000);
+        for thumbnail in [true, false] {
+            assert!(std::ptr::eq(transport.netease_lane(thumbnail), &transport.active));
+        }
+        budget.set_rate(0);
+        assert!(std::ptr::eq(transport.netease_lane(true), &transport.netease_list[0]));
+        assert!(std::ptr::eq(transport.netease_lane(false), &transport.netease_large));
+    }
+
+    #[test]
+    fn netease_game_mode_never_retries_and_opaque_queries_are_preserved() {
+        let root = root("ne-game");
+        let mut transport = FakeTransport::new(vec![
+            jpeg_response(), CoverResponse { status: 503, ..jpeg_response() },
+        ]);
+        transport.limited = true;
+        let transport = Arc::new(transport);
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let url = "https://p1.music.126.net/cover.jpg?token=opaque%2Bvalue&param=50y50";
+        let key = service.register_netease(url).unwrap();
+        let small = format!("{key}_300");
+        assert_eq!(service.get(&small), Err(CoverError::CoverUnavailable));
+        assert_eq!(*transport.calls.lock().unwrap(), vec![url.to_owned()]);
+        assert!(service.get(&small).is_ok());
+        assert_eq!(*transport.calls.lock().unwrap(), vec![url.to_owned(), url.to_owned()]);
+        assert_eq!(service.get(&key), Err(CoverError::NetworkUnavailable));
+        assert_eq!(transport.calls.lock().unwrap().len(), 3);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn netease_retry_waiting_for_a_lane_is_cancelled_when_game_mode_starts() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct SwitchingTransport {
+            limited: AtomicBool,
+            entries: AtomicUsize,
+            dispatched: AtomicUsize,
+        }
+        impl CoverTransport for SwitchingTransport {
+            fn limited(&self) -> bool { self.limited.load(Ordering::Acquire) }
+            fn fetch(&self, _url: &Url) -> Result<CoverResponse, CoverError> {
+                unreachable!("NetEase must use the guarded transport")
+            }
+            fn fetch_netease(&self, _url: &Url, allowed: &dyn Fn() -> bool, _thumbnail: bool) -> Result<CoverResponse, CoverError> {
+                if self.entries.fetch_add(1, Ordering::AcqRel) == 1 {
+                    // Simulate the switch while the retry is waiting, before dispatch.
+                    self.limited.store(true, Ordering::Release);
+                }
+                if !allowed() { return Err(CoverError::CoverUnavailable); }
+                self.dispatched.fetch_add(1, Ordering::AcqRel);
+                Ok(CoverResponse { status: 503, ..jpeg_response() })
+            }
+        }
+        let root = root("ne-game-retry-queued");
+        let transport = Arc::new(SwitchingTransport::default());
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let key = service.register_netease("https://p1.music.126.net/queued.jpg").unwrap();
+        assert_eq!(service.get(&key), Err(CoverError::CoverUnavailable));
+        assert_eq!(transport.entries.load(Ordering::Acquire), 2);
+        assert_eq!(transport.dispatched.load(Ordering::Acquire), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn netease_retry_is_bounded_and_other_sources_do_not_gain_retries() {
+        let root = root("ne-retry-limit");
+        let transport = Arc::new(FakeTransport::new(vec![
+            jpeg_response(),
+            CoverResponse { status: 503, ..jpeg_response() },
+            CoverResponse { status: 503, ..jpeg_response() },
+            CoverResponse { status: 503, ..jpeg_response() },
+        ]));
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport.clone()).unwrap();
+        let key = service.register_netease("https://p1.music.126.net/retry.jpg").unwrap();
+        assert_eq!(service.get(&key), Err(CoverError::CoverUnavailable));
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
+        assert_eq!(service.get("ordinary-album"), Err(CoverError::CoverUnavailable));
+        assert_eq!(transport.calls.lock().unwrap().len(), 3);
+        assert!(service.get("ordinary-album").is_ok());
+        assert_eq!(transport.calls.lock().unwrap().len(), 4);
         let _ = fs::remove_dir_all(root);
     }
 

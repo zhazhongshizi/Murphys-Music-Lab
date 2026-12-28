@@ -36,6 +36,7 @@ import { ArtistNavigationContext, ArtistNavigationContent, useArtistNavigation }
 import { SongArtistLinks } from "../artist/SongArtistLinks";
 import { SourceNavigation, useDesktopProviders } from "../providers/DesktopProviders";
 import { ProviderWorkspace, type RhineProviderSceneState } from "../providers/ProviderWorkspace";
+import { providerSessionRevision } from "../../backend/providerSessions";
 import { MaterialLayer } from "../appearance/MaterialLayer";
 import { useAppearanceContext } from "../appearance/AppearanceContext";
 const LocalMusicLibrary = lazy(() => import("../library/LocalMusicLibrary"));
@@ -214,7 +215,7 @@ export default function RhineMode({
 }) {
   const artistNavigation = useArtistNavigation();
   const appearance = useAppearanceContext();
-  const { source, selectSource } = useDesktopProviders();
+  const { source, selectSource, snapshots } = useDesktopProviders();
   const providerSource = source === "netease" || source === "bilibili";
   const workspace = useRef<HTMLElement>(null);
   const transitionId = useRef(0);
@@ -337,11 +338,25 @@ export default function RhineMode({
   }
   const accountId = auth.state === "authenticated" ? auth.account?.musicId : undefined;
   const onlineAccessMessage = catalogAccessMessage(auth, authRecovering);
+  const discoverySource: "qqmusic" | "netease" = source === "netease" ? "netease" : "qqmusic";
+  const neteaseSnapshot = snapshots.netease;
+  const discoveryAccountKey = discoverySource === "netease"
+    ? neteaseSnapshot?.state === "ready"
+      ? `authenticated:${neteaseSnapshot.account.id}:${providerSessionRevision("netease")}`
+      : `guest:${neteaseSnapshot?.state ?? "disabled"}`
+    : `${auth.state}:${accountId ?? "guest"}:${authRecovering}`;
+  const discoveryAccessMessage = discoverySource === "netease"
+    ? neteaseSnapshot?.state === "ready"
+      ? undefined
+      : neteaseSnapshot?.state === "restoring"
+        ? "正在恢复网易云音乐账号…"
+        : "请先登录网易云音乐后浏览发现音乐"
+    : onlineAccessMessage;
   useEffect(() => {
     if(search||settingsOpen||deck||(localPage&&localPage!=="discover")){setDiscoveryClosing(false);pendingArchiveKind.current=null;discoveryDestination.current="archive";}
     if((!deck&&localPage!=="discover")||(localPage&&localPage!=="discover"))discoveryDeckOrigin.current=false;
   },[search,settingsOpen,deck,localPage]);
-  useEffect(() => { cancelPageTransition(); setDiscoveryClosing(false); setDiscoveryData(null); setSearch(false); discoveryDeckOrigin.current = false; discoveryDestination.current = "archive"; }, [accountId, auth.state]);
+  useEffect(() => { cancelPageTransition(); setDiscoveryClosing(false); setDiscoveryData(null); setSearch(false); discoveryDeckOrigin.current = false; discoveryDestination.current = "archive"; }, [accountId, auth.state, source, discoveryAccountKey]);
   function closeSettings(restoreFocus = false) {
     artistNavigation.closeArtist(false);
     setSettingsOpen(false);
@@ -375,7 +390,7 @@ export default function RhineMode({
         <RhineNavButton icon="cassette-heart" label={source === "bilibili" ? "收藏的他人收藏夹" : "收藏的歌单"} shortLabel="收藏" active={navigation === "favorite"} onClick={() => goArchive("favorite")} />
         <span aria-orientation="vertical" className="rhine-nav-divider" role="separator" />
         <RhineNavButton icon="search" label="搜索" shortLabel="搜索" active={navigation === "search"} onClick={() => { if (source === "local") selectSource("qqmusic"); cancelPageTransition(); closeSettings(); setLocalPage(null); setSearch(true); setDeck(false); setLyrics(false); setQueue(false); }} />
-        <RhineNavButton disabled={source !== "qqmusic"} icon="discovery" label="发现音乐" shortLabel="发现" active={navigation === "discover"} onClick={openDiscovery} />
+        <RhineNavButton disabled={source !== "qqmusic" && source !== "netease"} icon="discovery" label="发现音乐" shortLabel="发现" active={navigation === "discover"} onClick={openDiscovery} />
         <span aria-orientation="vertical" className="rhine-nav-divider" role="separator" />
         <RhineNavButton icon="folder-music" label="本地音乐" shortLabel="本地" active={navigation === "local"} onClick={() => goLocalPage("local")} />
         <RhineNavButton icon="history" label="最近播放" shortLabel="最近" active={navigation === "history"} onClick={() => goLocalPage("history")} />
@@ -398,8 +413,9 @@ export default function RhineMode({
       <div className="rhine-shared-stage" hidden={!!localPage && localPage !== "discover"}>
       {<ArchiveCanvas discovery={discoveryScene} onDiscoveryFrame={receiveDiscoveryFrame} renderer={settings.renderer} frameLimit={settings.frameLimit} spatialUpscaling={settings.spatialUpscaling} booting={booting} key={`${source}:${kind}:${page}:${accountId}`} count={Math.max(1, stageTitles.length)} titles={stageTitles} quality={settings.quality} superPerformance={settings.superPerformance} disableCassetteMotionWhilePlaying={settings.disableCassetteMotionWhilePlaying} reduceCassetteMotionWhilePlaying={settings.reduceCassetteMotionWhilePlaying} selected={stageSelected} detail={stageDetail} deck={deck} queueOpen={queue} playing={playing} track={currentTrack} trackIndex={trackIndex} queueLength={queueLength} active={active && !booting && !settingsOpen && !artistNavigation.artist && (!stageSearch || deck) && (!localPage || localPage === "discover")} onSelect={index => { if (providerSource) { if (!localPage && !discoveryClosing && !stageSearch && !stageDetail && !lyrics && !deck) setProviderSelected(index); } else if (!localPage && !discoveryClosing && !search && !detail && !lyrics && !deck) setSelected(index); }} onOpen={index => { if (providerSource) { if (!localPage && !discoveryClosing && !stageSearch && !stageDetail && !lyrics && !deck && stageTitles[index]) { setProviderSelected(index); setProviderOpenTrigger(t => t + 1); } } else if (!localPage && !discoveryClosing && !search && !detail && !lyrics && !deck && items[index]) { setSelected(index); setDetail(true); } }} onPlaybackCassetteOpen={() => { setLyrics(false); setQueue(true); }} />}
       </div>
-      {discoveryVisited && <Suspense fallback={null}><ArchiveDiscovery ref={discoveryPanel} key={accountId ?? "guest"}
-        accountKey={`${auth.state}:${accountId ?? "guest"}:${authRecovering}`} accessMessage={onlineAccessMessage}
+      {discoveryVisited && <Suspense fallback={null}><ArchiveDiscovery ref={discoveryPanel} key={`${discoverySource}:${discoveryAccountKey}`}
+        source={discoverySource}
+        accountKey={discoveryAccountKey} accessMessage={discoveryAccessMessage}
         visible={localPage === "discover" || discoveryClosing}
         active={localPage === "discover" && active && !booting && !artistNavigation.artist}
         onSceneChange={setDiscoveryData} onClose={closeDiscovery} onDeck={discoveryToDeck}

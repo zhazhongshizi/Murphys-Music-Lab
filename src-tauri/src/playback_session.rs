@@ -36,7 +36,7 @@ const FAILED_TRACK_SKIP_DELAY: Duration = Duration::from_millis(1200);
 mod radar;
 mod stall;
 pub use radar::RadarError;
-pub(crate) use radar::RadarSeed;
+pub(crate) use radar::{NeteaseFmSeed, RadarSeed};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1316,6 +1316,7 @@ impl PlaybackSession {
             .entry(provider)
             .and_modify(|prev| *prev = (*prev).max(intent))
             .or_insert(intent);
+        self.cancel_radar_for_provider_locked(provider);
         if self.play_intent_token() != intent {
             return Ok(());
         }
@@ -4933,6 +4934,45 @@ mod tests {
         assert_eq!(session.play(),Err(PlaybackSessionError::Playback(PlaybackError::AuthenticationRequired)));
         assert_eq!(session.snapshot().queue.items,tracks);
         drop(session);drop(queue); let _ = fs::remove_dir_all(root);
+    }
+
+    pub(super) struct NeteaseRadarTest {
+        root: std::path::PathBuf,
+        pub(super) session: PlaybackSession,
+    }
+
+    impl Drop for NeteaseRadarTest {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    pub(super) fn netease_radar_session(
+        netease: Arc<crate::multi_provider::netease::NeteaseService>,
+    ) -> NeteaseRadarTest {
+        let root = std::env::temp_dir().join(format!("netease-fm-radar-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create netease fm root");
+        let queue = Arc::new(QueueService::open(&root.join("state.sqlite3")).expect("open queue"));
+        let playback = Arc::new(
+            PlaybackController::with_resolver(
+                Arc::new(SuccessfulProvider {
+                    track_id: "one",
+                    requests: Arc::new(AtomicUsize::new(0)),
+                }),
+                Box::new(RecoveryPlayer {
+                    snapshot: Mutex::new(PlayerSnapshot::idle()),
+                    events: Arc::new(Mutex::new(VecDeque::new())),
+                    seeks: Arc::new(Mutex::new(Vec::new())),
+                }),
+                Arc::new(FakeResolver),
+            )
+            .with_netease(netease)
+            .with_bridge_fixture(),
+        );
+        NeteaseRadarTest {
+            root,
+            session: PlaybackSession::new(queue, playback),
+        }
     }
 
 }

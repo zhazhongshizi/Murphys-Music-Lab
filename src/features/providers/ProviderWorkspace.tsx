@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../../backend/providersAdapter";
 import { providerSessionRevision } from "../../backend/providerSessions";
+import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type {
   NewProviderId,
+  ProviderAlbum,
+  ProviderArtist,
   ProviderContainer,
   ProviderPage,
   ProviderSnapshot,
@@ -11,6 +14,7 @@ import type {
   ProviderWriteRequest,
 } from "../../contracts/providers";
 import { nativeQueueEnqueueNext, nativeQueuePlay, nativeQueueReplace } from "../../backend/nativeQueueAdapter";
+import { CatalogDetails } from "../catalog/CatalogDetails";
 import { getCurrentTrack, playerActions, usePlayerSelector } from "../player/playerStore";
 import type { ArtworkTrack } from "../stage/AlbumArtwork";
 import { useDesktopProviders } from "./DesktopProviders";
@@ -32,11 +36,13 @@ import { useProviderSearchHistory, type ProviderSearchKind } from "./providerSea
 import { ProviderRhineEmptyView, ProviderRhineView } from "./ProviderRhineView";
 import { ProviderNormalEmptyView, ProviderNormalView } from "./ProviderNormalView";
 
-export type ProviderTab = "songs" | "playlists" | "videos" | "created" | "favorite" | "likes";
-export type ProviderRow = ProviderTrack | ProviderContainer | ProviderVideo;
+export type ProviderTab = "songs" | "artists" | "albums" | "playlists" | "videos" | "created" | "favorite" | "likes";
+export type ProviderRow = ProviderTrack | ProviderArtist | ProviderAlbum | ProviderContainer | ProviderVideo;
 
 export type ClassifiedProviderEntry =
   | { readonly kind: "track"; readonly row: ProviderTrack; readonly position: number }
+  | { readonly kind: "artist"; readonly row: ProviderArtist; readonly position: number }
+  | { readonly kind: "album"; readonly row: ProviderAlbum; readonly position: number }
   | { readonly kind: "container"; readonly row: ProviderContainer; readonly position: number }
   | { readonly kind: "video"; readonly row: ProviderVideo; readonly position: number };
 
@@ -44,6 +50,8 @@ const SEARCH_DISPLAY_PAGE_SIZE = 50;
 
 const TAB_LABELS: Record<ProviderTab, string> = {
   songs: "歌曲搜索",
+  artists: "歌手搜索",
+  albums: "专辑搜索",
   playlists: "歌单搜索",
   videos: "视频搜索",
   created: "自建",
@@ -60,6 +68,18 @@ function isTrack(row: ProviderRow): row is ProviderTrack {
 
 function isContainer(row: ProviderRow): row is ProviderContainer {
   return "ownership" in row;
+}
+
+function isVideo(row: ProviderRow): row is ProviderVideo {
+  return "bvid" in row;
+}
+
+function isArtist(row: ProviderRow): row is ProviderArtist {
+  return "name" in row && !("title" in row);
+}
+
+function isAlbum(row: ProviderRow): row is ProviderAlbum {
+  return "publishDate" in row;
 }
 
 function usable(track: ProviderTrack) {
@@ -178,6 +198,7 @@ export function ProviderWorkspace({
       embedded={embedded}
       sourceNavigation={sourceNavigation}
       onAccount={onAccount}
+      onDeck={onDeck}
       onArchive={onArchive}
       initialSection={initialSection}
       sectionTrigger={sectionTrigger}
@@ -196,6 +217,7 @@ function ReadyWorkspace({
   embedded,
   sourceNavigation,
   onAccount,
+  onDeck,
   onArchive,
   initialSection,
   sectionTrigger,
@@ -210,6 +232,7 @@ function ReadyWorkspace({
   embedded: boolean;
   sourceNavigation?: ReactNode;
   onAccount: () => void;
+  onDeck?: () => void;
   onArchive?: () => void;
   initialSection: "created" | "favorite" | "search" | "likes";
   sectionTrigger: number;
@@ -269,6 +292,10 @@ function ReadyWorkspace({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [lastWrite, setLastWrite] = useState<ProviderWriteRequest | null>(null);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [armedDeleteId, setArmedDeleteId] = useState("");
+  const [openedEntity, setOpenedEntity] = useState<CatalogEntity | null>(null);
+  const entityOrigin = useRef<HTMLElement | null>(null);
   const live = useRef(true);
   const pending = useRef(false);
   const selection = useRef(0);
@@ -276,6 +303,25 @@ function ReadyWorkspace({
   const lastOpenTrigger = useRef(openContainerTrigger);
   const revision = useRef(providerSessionRevision(id));
   const current = () => live.current && revision.current === providerSessionRevision(id);
+
+  const fetchNeteaseSuggestions = useCallback(async (keyword: string) => {
+    const rev = providerSessionRevision("netease");
+    const response = await api.nativeProviderSearchSuggest("netease", keyword);
+    if (rev !== providerSessionRevision("netease") || !live.current || revision.current !== rev) {
+      throw new Error("stale_suggestions");
+    }
+    return response;
+  }, []);
+
+  function openEntity(entity: CatalogEntity) {
+    entityOrigin.current = document.activeElement as HTMLElement | null;
+    setOpenedEntity(entity);
+  }
+
+  function closeEntity() {
+    setOpenedEntity(null);
+    requestAnimationFrame(() => entityOrigin.current?.focus({ preventScroll: true }));
+  }
 
   const containerIdx = selectedContainerIndex ?? localContainerIdx;
   const setContainerIdx = (index: number) => {
@@ -311,21 +357,25 @@ function ReadyWorkspace({
     setResult(null);
     setReadError(false);
     setLoading(false);
-    if (!tabs.includes(tab) || (!container && ["songs", "playlists", "videos"].includes(tab) && !query)) return;
+    if (!tabs.includes(tab) || (!container && ["songs", "artists", "albums", "playlists", "videos"].includes(tab) && !query)) return;
     setLoading(true);
-    const read = container
+    const read: Promise<ProviderPage<ProviderRow>> = container
       ? id === "netease"
         ? api.nativeProviderLibraryTracks(id, container.id, page, listPageSize)
         : api.nativeProviderLibraryVideos(container.id, page, listPageSize)
       : tab === "songs" && id === "netease"
         ? api.nativeProviderSearchSongs(id, query, page, 50)
-        : tab === "playlists" && id === "netease"
-          ? api.nativeProviderSearchPlaylists(id, query, page, 50)
-          : tab === "videos" && id === "bilibili"
-            ? api.nativeProviderSearchVideos(query, page, 50)
-            : tab === "likes" && id === "netease"
-              ? api.nativeProviderLibraryLikes(id, page, 50)
-              : api.nativeProviderLibraryContainers(id, tab === "created" ? "created" : "favorite", page, 50);
+        : tab === "artists" && id === "netease"
+          ? api.nativeProviderSearchArtists(id, query, page, 50)
+          : tab === "albums" && id === "netease"
+            ? api.nativeProviderSearchAlbums(id, query, page, 50)
+            : tab === "playlists" && id === "netease"
+              ? api.nativeProviderSearchPlaylists(id, query, page, 50)
+              : tab === "videos" && id === "bilibili"
+                ? api.nativeProviderSearchVideos(query, page, 50)
+                : tab === "likes" && id === "netease"
+                  ? api.nativeProviderLibraryLikes(id, page, 50)
+                  : api.nativeProviderLibraryContainers(id, tab === "created" ? "created" : "favorite", page, 50);
     void read
       .then(data => {
         if (active && current()) {
@@ -444,11 +494,13 @@ function ReadyWorkspace({
     setContainer(null);
     setVideo(null);
     setParts(null);
+    setOpenedEntity(null);
     setSelected(new Map());
     setSelectedVideos(new Map());
     setActiveTrackId("");
     setActiveVideoBvid(null);
     setLastWrite(null);
+    setArmedDeleteId("");
     setPage(1);
     setContainerIdx(0);
     setQuery("");
@@ -462,7 +514,7 @@ function ReadyWorkspace({
 
   function submitSearch(value: string, kind: ProviderTab = tab) {
     const keyword = value.trim();
-    if (!keyword || !["songs", "playlists", "videos"].includes(kind) || !tabs.includes(kind)) return;
+    if (!keyword || !["songs", "artists", "albums", "playlists", "videos"].includes(kind) || !tabs.includes(kind)) return;
     navigate(kind);
     setInput(keyword);
     setQuery(keyword);
@@ -865,8 +917,16 @@ function ReadyWorkspace({
           : "结果待核对，可能部分完成；请只读核对，不要再次提交",
       );
       if (receipt.status === "applied") {
+        setLastWrite(null);
+        setArmedDeleteId("");
+        if (request.operation.kind === "createPlaylist") setNewPlaylistName("");
         setSelected(new Map());
         setSelectedVideos(new Map());
+        if (request.operation.kind === "setSubscribed" && container?.id === request.operation.containerId) {
+          void api.nativeProviderContainer(id, container.id).then(refreshed => {
+            if (current()) setContainer(refreshed);
+          }).catch(() => {});
+        }
         setReload(r => r + 1);
         if (id === "netease") void playerActions.refreshProviderLikes(true);
       }
@@ -876,6 +936,41 @@ function ReadyWorkspace({
       pending.current = false;
       if (current()) setBusy(false);
     }
+  }
+
+  function handleCreatePlaylist() {
+    const trimmed = newPlaylistName.trim();
+    if (id !== "netease" || !trimmed || !caps.writeActions.includes("playlist.create") || busy || Boolean(lastWrite)) return;
+    void write({
+      providerId: "netease",
+      accountId: status.account.id,
+      operation: { kind: "createPlaylist", name: trimmed },
+    });
+  }
+
+  function handleDeletePlaylist(row: ProviderContainer) {
+    if (
+      id !== "netease" ||
+      row.system === true ||
+      row.ownership !== "created" ||
+      row.owner.id !== status.account.id ||
+      !caps.writeActions.includes("playlist.delete") ||
+      busy ||
+      Boolean(lastWrite)
+    ) {
+      return;
+    }
+    if (armedDeleteId !== row.id) {
+      setArmedDeleteId(row.id);
+      setNotice(`再次点击“确认删除 ${row.title}”才会提交删除`);
+      return;
+    }
+    setArmedDeleteId("");
+    void write({
+      providerId: "netease",
+      accountId: status.account.id,
+      operation: { kind: "deletePlaylist", containerId: row.id },
+    });
   }
 
   const addAction = id === "netease" ? "playlist.addTracks" : "favorite.addVideos";
@@ -895,7 +990,7 @@ function ReadyWorkspace({
         if (isTrack(row)) {
           return filterProviderTracks([row], filterQuery).length > 0 ? [{ row, position }] : [];
         }
-        if (!isContainer(row)) {
+        if (isVideo(row)) {
           return filterProviderVideos([row], filterQuery).length > 0 ? [{ row, position }] : [];
         }
         return [];
@@ -914,20 +1009,26 @@ function ReadyWorkspace({
   const classifiedPagedEntries: readonly ClassifiedProviderEntry[] = pagedEntries.map(({ row, position }) =>
     isTrack(row)
       ? { kind: "track", row, position }
-      : isContainer(row)
-        ? { kind: "container", row, position }
-        : { kind: "video", row, position },
+      : isArtist(row)
+        ? { kind: "artist", row, position }
+        : isAlbum(row)
+          ? { kind: "album", row, position }
+          : isContainer(row)
+            ? { kind: "container", row, position }
+            : { kind: "video", row, position },
   );
   const visibleTrackRows = pagedRows.filter(isTrack);
+  const artistRows = pagedRows.filter(isArtist);
+  const albumRows = pagedRows.filter(isAlbum);
   const containerRows = pagedRows.filter(isContainer);
-  const videoRows = pagedRows.filter((r): r is ProviderVideo => !isTrack(r) && !isContainer(r));
+  const videoRows = pagedRows.filter(isVideo);
   const pagedTrackEntries = classifiedPagedEntries.flatMap(entry =>
     entry.kind === "track" ? [{ row: entry.row, position: entry.position }] : [],
   );
   const pagedVideoEntries = classifiedPagedEntries.flatMap(entry =>
     entry.kind === "video" ? [{ row: entry.row, position: entry.position }] : [],
   );
-  const showingVideos = variant === "default" && !isRowsLoading && !isRowsError && videoRows.length > 0 && !visibleTrackRows.length && !containerRows.length;
+  const showingVideos = variant === "default" && !isRowsLoading && !isRowsError && videoRows.length > 0 && !visibleTrackRows.length && !containerRows.length && !artistRows.length && !albumRows.length;
   const selectableEntries: readonly OrderedTrackSelection[] = isRowsLoading || isRowsError
     ? []
     : (inListSearching ? rawMatchedRows : pagedEntries).flatMap(({ row, position }) =>
@@ -936,7 +1037,7 @@ function ReadyWorkspace({
   const selectableVideoEntries: readonly { video: ProviderVideo; position: number }[] = isRowsLoading || isRowsError
     ? []
     : (inListSearching ? rawMatchedRows : pagedEntries).flatMap(({ row, position }) =>
-        !isTrack(row) && !isContainer(row) && (isProviderVideoPlayable(row) || canRemoveFromContainer)
+        isVideo(row) && (isProviderVideoPlayable(row) || canRemoveFromContainer)
           ? [{ video: row, position }]
           : [],
       );
@@ -975,10 +1076,10 @@ function ReadyWorkspace({
     onRhineSceneChange?.({
       titles,
       selected: isRhineShelf ? safeContainerIdx : 0,
-      detail: isRhineDetail,
-      searchMode: !isRhineShelf && !isRhineDetail,
+      detail: isRhineDetail || Boolean(openedEntity),
+      searchMode: !isRhineShelf && !isRhineDetail && !openedEntity,
     });
-  }, [variant, isRhineShelf, isRhineDetail, safeContainerIdx, container?.id, container?.title, JSON.stringify(containerRows.map(c => c.title))]);
+  }, [variant, isRhineShelf, isRhineDetail, Boolean(openedEntity), safeContainerIdx, container?.id, container?.title, JSON.stringify(containerRows.map(c => c.title))]);
 
   useEffect(() => {
     if (openContainerTrigger === lastOpenTrigger.current) return;
@@ -1058,10 +1159,137 @@ function ReadyWorkspace({
 
   if (variant === "rhine") {
     return (
-      <ProviderRhineView
+      <>
+        <ProviderRhineView
+          hidden={Boolean(openedEntity)}
+          id={id}
+          status={status}
+          caps={caps}
+          tabs={tabs}
+          tab={tab}
+          tabLabels={TAB_LABELS}
+          query={query}
+          input={input}
+          linkInput={linkInput}
+          filterQuery={filterQuery}
+          filterResultPage={filterResultPage}
+          page={page}
+          partsPage={partsPage}
+          reload={reload}
+          busy={busy}
+          notice={notice}
+          loading={loading}
+          readError={readError}
+          partsError={partsError}
+          isRowsLoading={isRowsLoading}
+          isRowsError={isRowsError}
+          result={result}
+          parts={parts}
+          container={container}
+          video={video}
+          pagedRowsCount={pagedRows.length}
+          classifiedPagedEntries={classifiedPagedEntries}
+          rawMatchedRowsCount={rawMatchedRows.length}
+          containerRows={containerRows}
+          selectableEntries={selectableEntries}
+          selected={selected}
+          selectAllRef={selectAllRef}
+          allInScopeSelected={allInScopeSelected}
+          inListSearching={inListSearching}
+          displayMatchSize={displayMatchSize}
+          activePageSize={activePageSize}
+          playingTrackId={playingTrackId}
+          lastWrite={lastWrite}
+          addAction={addAction}
+          removeAction={removeAction}
+          orderedSelectedTracks={orderedSelectedTracks}
+          isRhineShelf={isRhineShelf}
+          isRhineDetail={isRhineDetail}
+          safeContainerIdx={safeContainerIdx}
+          activeContainer={activeContainer}
+          searchHistoryEntries={searchHistory.entries}
+          suggestionKey={`${id}:${status.account.id}:${revision.current}`}
+          fetchSuggestions={id === "netease" ? fetchNeteaseSuggestions : undefined}
+          formatDuration={formatDuration}
+          onClearSearchHistory={searchHistory.clear}
+          onArchive={onArchive}
+          onNavigate={navigate}
+          onSubmitSearch={submitSearch}
+          onInputChange={setInput}
+          onLinkInputChange={handleLinkInputChange}
+          onFilterQueryChange={setFilterQuery}
+          onFilterResultPageChange={setFilterResultPage}
+          onSetContainerIdx={setContainerIdx}
+          onOpenContainer={row => void openContainer(row)}
+          onOpenEntity={openEntity}
+          onResolveLinkInput={() => void resolveVideo(inputValue.current, true)}
+          onHandleBack={handleBack}
+          onDetailPageChange={nextPage => {
+            selection.current++;
+            handlePageChange(nextPage);
+          }}
+          onDetailRefresh={() => {
+            selection.current++;
+            allListCache.current = null;
+            setSelected(new Map());
+            setPage(1);
+            setPartsPage(1);
+            setReload(r => r + 1);
+          }}
+          onCheck={check}
+          onToggleSelectAll={handleToggleSelectAll}
+          onClearSelection={() => setSelected(new Map())}
+          onEnqueue={(tracks, play, next) => void enqueue(tracks, play, next)}
+          onEnqueueLikes={play => void enqueueLikes(play)}
+          onEnqueueAll={play => void enqueueAll(play)}
+          onEnqueueContainer={play => void enqueueContainer(play)}
+          onOpenVideo={(row, play, next) => void openVideo(row, play, next)}
+          onWrite={(request, verify) => void write(request, verify)}
+          onRefreshList={() => {
+            allListCache.current = null;
+            setArmedDeleteId("");
+            setReload(r => r + 1);
+          }}
+          onRetryList={handleRetryList}
+          onPageChange={handlePageChange}
+          onActiveTrackIdChange={setActiveTrackId}
+        />
+        {openedEntity && (
+          <section
+            className="provider-workspace provider-workspace--rhine provider-rhine-detail-overlay"
+            data-variant="rhine"
+            data-rhine-view="detail"
+            onKeyDown={event => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                event.stopPropagation();
+                closeEntity();
+              }
+            }}
+          >
+            <div className="discovery-details">
+              <CatalogDetails
+                key={`${openedEntity.kind}:${openedEntity.id}`}
+                entity={openedEntity}
+                onBack={closeEntity}
+                onPlayback={onDeck}
+              />
+            </div>
+          </section>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <ProviderNormalView
+        hidden={Boolean(openedEntity)}
         id={id}
         status={status}
         caps={caps}
+        embedded={embedded}
+        likesOnly={likesOnly}
+        sourceNavigation={sourceNavigation}
         tabs={tabs}
         tab={tab}
         tabLabels={TAB_LABELS}
@@ -1072,12 +1300,10 @@ function ReadyWorkspace({
         filterResultPage={filterResultPage}
         page={page}
         partsPage={partsPage}
-        reload={reload}
         busy={busy}
         notice={notice}
         loading={loading}
         readError={readError}
-        partsError={partsError}
         isRowsLoading={isRowsLoading}
         isRowsError={isRowsError}
         result={result}
@@ -1085,161 +1311,92 @@ function ReadyWorkspace({
         container={container}
         video={video}
         pagedRowsCount={pagedRows.length}
-        classifiedPagedEntries={classifiedPagedEntries}
         rawMatchedRowsCount={rawMatchedRows.length}
+        artistRows={artistRows}
+        albumRows={albumRows}
         containerRows={containerRows}
-        selectableEntries={selectableEntries}
-        selected={selected}
-        selectAllRef={selectAllRef}
+        visibleTrackRows={visibleTrackRows}
+        videoRows={videoRows}
+        pagedTrackEntries={pagedTrackEntries}
+        pagedVideoEntries={pagedVideoEntries}
+        showingVideos={showingVideos}
+        activeSelectableCount={activeSelectableCount}
         allInScopeSelected={allInScopeSelected}
+        activeSelectionCount={activeSelectionCount}
+        selected={selected}
+        selectedVideos={selectedVideos}
+        selectAllRef={selectAllRef}
         inListSearching={inListSearching}
         displayMatchSize={displayMatchSize}
-        activePageSize={activePageSize}
         playingTrackId={playingTrackId}
+        inspectedTrack={inspectedTrack}
+        inspectedVideo={inspectedVideo}
+        canRemoveFromContainer={canRemoveFromContainer}
         lastWrite={lastWrite}
         addAction={addAction}
-        removeAction={removeAction}
         orderedSelectedTracks={orderedSelectedTracks}
-        isRhineShelf={isRhineShelf}
-        isRhineDetail={isRhineDetail}
-        safeContainerIdx={safeContainerIdx}
-        activeContainer={activeContainer}
+        orderedSelectedVideos={orderedSelectedVideos}
         searchHistoryEntries={searchHistory.entries}
+        newPlaylistName={newPlaylistName}
+        armedDeleteId={armedDeleteId}
+        suggestionKey={`${id}:${status.account.id}:${revision.current}`}
+        fetchSuggestions={id === "netease" ? fetchNeteaseSuggestions : undefined}
         formatDuration={formatDuration}
+        getArtworkTrack={providerArtworkTrack}
         onClearSearchHistory={searchHistory.clear}
-        onArchive={onArchive}
+        onAccount={onAccount}
         onNavigate={navigate}
         onSubmitSearch={submitSearch}
         onInputChange={setInput}
         onLinkInputChange={handleLinkInputChange}
         onFilterQueryChange={setFilterQuery}
         onFilterResultPageChange={setFilterResultPage}
-        onSetContainerIdx={setContainerIdx}
         onOpenContainer={row => void openContainer(row)}
+        onOpenEntity={openEntity}
+        onNewPlaylistNameChange={setNewPlaylistName}
+        onCreatePlaylist={handleCreatePlaylist}
+        onDeletePlaylist={handleDeletePlaylist}
+        onCancelDelete={() => setArmedDeleteId("")}
         onResolveLinkInput={() => void resolveVideo(inputValue.current, true)}
         onHandleBack={handleBack}
-        onDetailPageChange={nextPage => {
-          selection.current++;
-          handlePageChange(nextPage);
-        }}
-        onDetailRefresh={() => {
-          selection.current++;
-          allListCache.current = null;
-          setSelected(new Map());
-          setPage(1);
-          setPartsPage(1);
-          setReload(r => r + 1);
-        }}
-        onCheck={check}
+        onCheckTrack={check}
+        onCheckVideo={checkVideo}
         onToggleSelectAll={handleToggleSelectAll}
-        onClearSelection={() => setSelected(new Map())}
+        onClearSelection={() => {
+          setSelected(new Map());
+          setSelectedVideos(new Map());
+        }}
         onEnqueue={(tracks, play, next) => void enqueue(tracks, play, next)}
         onEnqueueLikes={play => void enqueueLikes(play)}
         onEnqueueAll={play => void enqueueAll(play)}
         onEnqueueContainer={play => void enqueueContainer(play)}
+        onRunSelectedVideosBatch={play => void runSelectedVideosBatch(play)}
         onOpenVideo={(row, play, next) => void openVideo(row, play, next)}
         onWrite={(request, verify) => void write(request, verify)}
         onRefreshList={() => {
           allListCache.current = null;
+          setSelected(new Map());
+          setSelectedVideos(new Map());
+          setArmedDeleteId("");
           setReload(r => r + 1);
         }}
         onRetryList={handleRetryList}
         onPageChange={handlePageChange}
         onActiveTrackIdChange={setActiveTrackId}
+        onActiveVideoBvidChange={setActiveVideoBvid}
       />
-    );
-  }
-
-  return (
-    <ProviderNormalView
-      id={id}
-      status={status}
-      caps={caps}
-      embedded={embedded}
-      likesOnly={likesOnly}
-      sourceNavigation={sourceNavigation}
-      tabs={tabs}
-      tab={tab}
-      tabLabels={TAB_LABELS}
-      query={query}
-      input={input}
-      linkInput={linkInput}
-      filterQuery={filterQuery}
-      filterResultPage={filterResultPage}
-      page={page}
-      partsPage={partsPage}
-      busy={busy}
-      notice={notice}
-      loading={loading}
-      readError={readError}
-      isRowsLoading={isRowsLoading}
-      isRowsError={isRowsError}
-      result={result}
-      parts={parts}
-      container={container}
-      video={video}
-      pagedRowsCount={pagedRows.length}
-      rawMatchedRowsCount={rawMatchedRows.length}
-      containerRows={containerRows}
-      visibleTrackRows={visibleTrackRows}
-      videoRows={videoRows}
-      pagedTrackEntries={pagedTrackEntries}
-      pagedVideoEntries={pagedVideoEntries}
-      showingVideos={showingVideos}
-      activeSelectableCount={activeSelectableCount}
-      allInScopeSelected={allInScopeSelected}
-      activeSelectionCount={activeSelectionCount}
-      selected={selected}
-      selectedVideos={selectedVideos}
-      selectAllRef={selectAllRef}
-      inListSearching={inListSearching}
-      displayMatchSize={displayMatchSize}
-      playingTrackId={playingTrackId}
-      inspectedTrack={inspectedTrack}
-      inspectedVideo={inspectedVideo}
-      canRemoveFromContainer={canRemoveFromContainer}
-      lastWrite={lastWrite}
-      addAction={addAction}
-      orderedSelectedTracks={orderedSelectedTracks}
-      orderedSelectedVideos={orderedSelectedVideos}
-      searchHistoryEntries={searchHistory.entries}
-      formatDuration={formatDuration}
-      getArtworkTrack={providerArtworkTrack}
-      onClearSearchHistory={searchHistory.clear}
-      onAccount={onAccount}
-      onNavigate={navigate}
-      onSubmitSearch={submitSearch}
-      onInputChange={setInput}
-      onLinkInputChange={handleLinkInputChange}
-      onFilterQueryChange={setFilterQuery}
-      onFilterResultPageChange={setFilterResultPage}
-      onOpenContainer={row => void openContainer(row)}
-      onResolveLinkInput={() => void resolveVideo(inputValue.current, true)}
-      onHandleBack={handleBack}
-      onCheckTrack={check}
-      onCheckVideo={checkVideo}
-      onToggleSelectAll={handleToggleSelectAll}
-      onClearSelection={() => {
-        setSelected(new Map());
-        setSelectedVideos(new Map());
-      }}
-      onEnqueue={(tracks, play, next) => void enqueue(tracks, play, next)}
-      onEnqueueLikes={play => void enqueueLikes(play)}
-      onEnqueueAll={play => void enqueueAll(play)}
-      onEnqueueContainer={play => void enqueueContainer(play)}
-      onRunSelectedVideosBatch={play => void runSelectedVideosBatch(play)}
-      onOpenVideo={(row, play, next) => void openVideo(row, play, next)}
-      onWrite={(request, verify) => void write(request, verify)}
-      onRefreshList={() => {
-        allListCache.current = null;
-        setSelected(new Map());
-        setSelectedVideos(new Map());
-        setReload(r => r + 1);
-      }}
-      onRetryList={handleRetryList}
-      onPageChange={handlePageChange}
-      onActiveTrackIdChange={setActiveTrackId}
-      onActiveVideoBvidChange={setActiveVideoBvid}
-    />
+      {openedEntity && (
+        <section
+          className={embedded ? "provider-workspace provider-workspace--embedded provider-detail-overlay" : "provider-workspace provider-detail-overlay"}
+          data-variant="default"
+        >
+          <CatalogDetails
+            key={`${openedEntity.kind}:${openedEntity.id}`}
+            entity={openedEntity}
+            onBack={closeEntity}
+          />
+        </section>
+      )}
+    </>
   );
 }

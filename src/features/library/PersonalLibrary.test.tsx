@@ -43,3 +43,23 @@ it("有效收听记录显示逐次时间记录，不将累计曲目重复当作�
   render(<ListeningStatistics/>);await screen.findByText("1 次");fireEvent.click(screen.getByRole("button",{name:"有效收听记录"}));
   expect(screen.getByText("有效曲目")).toBeInTheDocument();expect(screen.getAllByRole("listitem")).toHaveLength(1);
 });
+
+it("接受并区分 QQ 旧书签与网易云歌手/专辑书签，拒绝错配前缀",async()=>{
+  const parsed=parseCollections({
+    ...collections,
+    bookmarks:[
+      {kind:"artist",id:"qq_artist_1",title:"QQ 歌手",coverCacheKey:"qq_cover_1"},
+      {kind:"artist",id:"netease:artist:6452",title:"网易云歌手",coverCacheKey:"ne_cover_1"},
+      {kind:"album",id:"netease:album:34501",title:"网易云专辑",coverCacheKey:"ne_cover_2"},
+    ],
+  });
+  expect(parsed.bookmarks).toHaveLength(3);
+  expect(()=>parseCollections({...collections,bookmarks:[{kind:"artist",id:"netease:album:34501",title:"错配"}]})).toThrow();
+  expect(()=>parseCollections({...collections,bookmarks:[{kind:"album",id:"netease:artist:6452",title:"错配"}]})).toThrow();
+  expect(()=>parseCollections({...collections,bookmarks:[{kind:"artist",id:"local_abc",title:"本地禁止"}]})).toThrow();
+
+  render(<BookmarkButton kind="artist" id="netease:artist:6452" title="网易云歌手" coverCacheKey="ne_cover_1"/>);
+  const button=screen.getByRole("button",{name:"加入我的资料库"});await waitFor(()=>expect(button).toBeEnabled());fireEvent.click(button);
+  await screen.findByRole("button",{name:"已加入资料库"});
+  expect(transport).toHaveBeenCalledWith("personal_library",{request:{action:"bookmark",kind:"artist",id:"netease:artist:6452",title:"网易云歌手",saved:true,coverCacheKey:"ne_cover_1"}});
+});

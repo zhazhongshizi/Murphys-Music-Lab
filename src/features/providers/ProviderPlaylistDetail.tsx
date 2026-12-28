@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../../backend/providersAdapter";
 import { providerSessionRevision } from "../../backend/providerSessions";
+import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type { NewProviderId, ProviderContainer, ProviderPage, ProviderTrack, ProviderVideo } from "../../contracts/providers";
 import { Icon } from "../../components/Icon";
 import { ProviderLibraryActions } from "../library/ProviderLibraryActions";
@@ -23,12 +24,13 @@ const playable = (item: ProviderTrack) => isProviderTrackPlayable(item);
 const key = (item: Item) => isTrack(item) ? item.id : item.bvid;
 
 export function ProviderPlaylistDetail({ id, container, video, data, loading, failed, page, pageSize, reload, busy, notice, selected, playingTrackId,
-  onBack, onPage, onRefresh, onCheck, onClear, onEnqueue, onVideo, onEnqueueAll, canRemove, onRemove, verification, subscriptions,
+  onBack, onPage, onRefresh, onCheck, onClear, onOpenEntity, onEnqueue, onVideo, onEnqueueAll, canRemove, onRemove, verification, subscriptions,
 }: {
   id: NewProviderId; container: ProviderContainer | null; video: ProviderVideo | null; data: ProviderPage<Item> | null;
   loading: boolean; failed: boolean; page: number; pageSize: number; reload: number; busy: boolean; notice: string;
   selected: ReadonlyMap<string, OrderedTrackSelection>; playingTrackId: string; onBack: () => void; onPage: (page: number) => void;
   onRefresh: () => void; onCheck: (track: ProviderTrack, position: number, checked: boolean) => void; onClear: () => void;
+  onOpenEntity?: (entity: CatalogEntity) => void;
   onEnqueue: (tracks: readonly ProviderTrack[], play: boolean, next?: boolean) => void; onVideo: (video: ProviderVideo, play: boolean, next?: boolean) => void;
   onEnqueueAll: (play?: boolean) => void; canRemove: boolean; onRemove: () => void;
   verification?: { disabled: boolean; onVerify: () => void }; subscriptions?: ReactNode;
@@ -149,7 +151,48 @@ export function ProviderPlaylistDetail({ id, container, video, data, loading, fa
       : <ol className="rhine-songs" start={(shownPage - 1) * (searching ? 20 : pageSize) + 1}>
         {rows.map(({ item, index }) => <RhinePlaylistRow key={key(item)} title={item.title} coverCacheKey={item.coverCacheKey} number={index + 1}
           playing={isTrack(item) && item.id === playingTrackId} badge={isTrack(item) ? <SourceBadge track={item} /> : undefined}
-          subtitle={isTrack(item) ? <>{item.artist} · {item.album}</> : <>UP：{item.uploader}</>}
+          subtitle={isTrack(item)
+            ? id === "netease" && onOpenEntity
+              ? <>
+                  {item.artists?.length
+                    ? item.artists.map((artist, artistIndex) => (
+                        <span key={`${artist.id}:${artistIndex}`}>
+                          {artistIndex > 0 ? " / " : null}
+                          {artist.id === "0" ? artist.name : (
+                            <button
+                              type="button"
+                              className="catalog-table__artist"
+                              aria-label={`查看歌手 ${artist.name}`}
+                              onClick={() => onOpenEntity({ kind: "artist", id: artist.id, name: artist.name })}
+                            >
+                              {artist.name}
+                            </button>
+                          )}
+                        </span>
+                      ))
+                    : item.artist} ·{" "}
+                  {item.albumId ? (
+                    <button
+                      type="button"
+                      className="catalog-table__artist"
+                      aria-label={`查看专辑 ${item.album}`}
+                      onClick={() =>
+                        onOpenEntity({
+                          kind: "album",
+                          id: item.albumId!,
+                          title: item.album,
+                          publishDate: "",
+                          description: "",
+                          ...(item.coverCacheKey ? { coverCacheKey: item.coverCacheKey } : {}),
+                        })
+                      }
+                    >
+                      {item.album}
+                    </button>
+                  ) : item.album}
+                </>
+              : <>{item.artist} · {item.album}</>
+            : <>UP：{item.uploader}</>}
           checkbox={isTrack(item) ? <input type="checkbox" aria-label={item.title} checked={selected.has(item.id)}
             disabled={busy || !playable(item) || (selected.size >= MAX_SEARCH_SELECT_ALL && !selected.has(item.id))} onChange={e => onCheck(item, index, e.target.checked)} /> : undefined}
           actions={<>

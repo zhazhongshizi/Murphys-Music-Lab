@@ -143,7 +143,7 @@ class Inventory:
             "integrity": {"algorithm": "sha256", "files": lock["files"]},
             "license": "MIT", "notices": self.notices("api-enhanced-4.41.1", [ROOT / "providers/node/netease/upstream/LICENSE"]),
             "retention": "Copyright (c) 2013-2022 Binaryify; retain complete MIT license.",
-            "scope": "23 locked files: 22 fixed upstream files and one local package.json CJS shim (19 from 3b plus four 3d modules). The shim is not an original upstream package manifest. Version/commit come from upstream-lock.json; runtime dependency closure is the dedicated provider package-lock.json, not the upstream whole application.",
+            "scope": f"{len(lock['files'])} locked files: {len(lock['files']) - 1} fixed upstream files and one local package.json CJS shim. The shim is not an original upstream package manifest. Version/commit come from upstream-lock.json; runtime dependency closure is the dedicated provider package-lock.json, not the upstream whole application.",
         })
         relative = "providers/node/bilibili/reference-lock.json"
         self.input(relative)

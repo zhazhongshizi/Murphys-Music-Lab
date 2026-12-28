@@ -4,10 +4,13 @@ import { Icon } from "../../components/Icon";
 
 export function CatalogSearchInput({ value, onChange, onSubmit, inputRef, active = true,
   placeholder = "搜索歌曲、歌手或专辑", label = "搜索歌曲、歌手或专辑", autoFocus = false, suggestions = true,
+  fetchSuggestions = getSearchSuggestions, suggestionKey = "qqmusic",
 }: {
   value: string; onChange: (value: string) => void; onSubmit?: (value: string) => void;
   inputRef?: Ref<HTMLInputElement>; active?: boolean; placeholder?: string; label?: string;
   autoFocus?: boolean; suggestions?: boolean;
+  fetchSuggestions?: (keyword: string, generation: number) => Promise<{ readonly keyword: string; readonly items: readonly string[] }>;
+  suggestionKey?: string;
 }) {
   const id = useId();
   const generation = useRef(0);
@@ -15,23 +18,33 @@ export function CatalogSearchInput({ value, onChange, onSubmit, inputRef, active
   const [composing, setComposing] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [selected, setSelected] = useState(-1);
-  const [result, setResult] = useState<{ keyword: string; items: readonly string[] } | null>(null);
+  const [result, setResult] = useState<{ key: string; keyword: string; items: readonly string[] } | null>(null);
   const normalized = value.trim();
   useEffect(() => {
+    generation.current++;
+    setResult(null);
+    setSelected(-1);
+  }, [suggestionKey]);
+  useEffect(() => {
     const epoch = ++generation.current;
-    if (!suggestions || !active || !focused || composing || !normalized || [...normalized].length > 100 ||
-        dismissed === normalized) return;
+    if (!suggestions || !active || !normalized) {
+      setResult(null);
+      setSelected(-1);
+      return () => { generation.current++; };
+    }
+    if (!focused || composing || [...normalized].length > 100 || dismissed === normalized) return;
+    const key = suggestionKey;
     const timer = window.setTimeout(() => {
-      void getSearchSuggestions(normalized, epoch).then(reply => {
+      void fetchSuggestions(normalized, epoch).then(reply => {
         if (epoch !== generation.current) return;
-        setResult({ keyword: normalized, items: [...new Set(reply.items)].slice(0, 8) });
+        setResult({ key, keyword: normalized, items: [...new Set(reply.items)].slice(0, 8) });
         setSelected(-1);
       }).catch(() => { if (epoch === generation.current) setResult(null); });
     }, 250);
     return () => { generation.current++; window.clearTimeout(timer); };
-  }, [suggestions, active, focused, composing, normalized, dismissed]);
+  }, [suggestions, active, focused, composing, normalized, dismissed, fetchSuggestions, suggestionKey]);
   const items = suggestions && active && focused && !composing && dismissed !== normalized &&
-    result?.keyword === normalized ? result.items : [];
+    result?.key === suggestionKey && result?.keyword === normalized ? result.items : [];
   function choose(keyword: string) {
     generation.current++;
     setDismissed(keyword.trim()); setSelected(-1); setResult(null);

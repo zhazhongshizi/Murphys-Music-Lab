@@ -2,11 +2,15 @@ import { createSchemaGuards } from "./schemaGuards";
 import { invokePlayback, isRemotePlayback } from "./playbackTransport";
 import { invalidateProviderSession, observeProviderSession, providerSessionRevision, subscribeProviderSessions } from "./providerSessions";
 import type { NewProviderId, ProviderWriteRequest, ProviderWriteReceipt } from "../contracts/providers";
-import { containerProvider, decodeTrackRef } from "../contracts/providerIdentity";
+import { albumProvider, artistProvider, containerProvider, decodeTrackRef } from "../contracts/providerIdentity";
 import type {
   AccountRef,
   OnlineProviderId,
   ProviderAccount,
+  ProviderAlbum,
+  ProviderAlbumDetail,
+  ProviderArtist,
+  ProviderArtistRef,
   ProviderAvailability,
   ProviderCapabilities,
   ProviderContainer,
@@ -16,7 +20,10 @@ import type {
   ProviderQuality,
   ProviderQrImage,
   ProviderQrState,
+  ProviderRecommendedPlaylist,
+  ProviderRecommendSongs,
   ProviderSnapshot,
+  ProviderSuggestions,
   ProviderTrack,
   ProviderVideo,
   ProviderWriteAction,
@@ -44,8 +51,19 @@ export const PROVIDER_COMMANDS = {
 } as const;
 
 export type NeteaseReadMethod =
+  | "search.suggest"
   | "search.songs"
+  | "search.artists"
+  | "search.albums"
   | "search.playlists"
+  | "artist.detail"
+  | "artist.songs"
+  | "artist.albums"
+  | "album.detail"
+  | "discover.newSongs"
+  | "recommend.songs"
+  | "recommend.playlists"
+  | "recommend.personalFm"
   | "song.detail"
   | "library.containers"
   | "library.tracks"
@@ -319,11 +337,29 @@ function parseVideoPartMetadata(value: unknown): VideoPartMetadata {
   };
 }
 
+function parseProviderArtistRef(value: unknown): ProviderArtistRef {
+  const record = exactRecord(value, ["id", "name"]);
+  if (typeof record.id !== "string" || (record.id !== "0" && artistProvider(record.id) !== "netease")) {
+    return invalid();
+  }
+  return {
+    id: record.id,
+    name: charBoundedString(record.name, 1, 256),
+  };
+}
+
+function parseProviderArtistRefs(value: unknown, minItems = 0): readonly ProviderArtistRef[] {
+  if (!Array.isArray(value) || value.length < minItems || value.length > 32) return invalid();
+  return value.map(parseProviderArtistRef);
+}
+
 export function parseProviderTrack(value: unknown): ProviderTrack {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
   const raw = value as Record<string, unknown>;
   const hasCover = "coverCacheKey" in raw;
   const hasVideo = "video" in raw;
+  const hasArtists = "artists" in raw;
+  const hasAlbumId = "albumId" in raw;
   const record = exactRecord(value, [
     "providerId",
     "id",
@@ -335,6 +371,8 @@ export function parseProviderTrack(value: unknown): ProviderTrack {
     "availability",
     ...(hasCover ? ["coverCacheKey"] : []),
     ...(hasVideo ? ["video"] : []),
+    ...(hasArtists ? ["artists"] : []),
+    ...(hasAlbumId ? ["albumId"] : []),
   ]);
   if (typeof record.id !== "string" || typeof record.providerId !== "string") return invalid();
   const ref = decodeTrackRef(
@@ -348,6 +386,7 @@ export function parseProviderTrack(value: unknown): ProviderTrack {
   } else if (hasVideo) {
     return invalid();
   }
+  if (ref.providerId !== "netease" && (hasArtists || hasAlbumId)) return invalid();
   const durationMs = unsigned(record.durationMs);
   if (durationMs > 86_400_000) return invalid();
   if (
@@ -358,6 +397,15 @@ export function parseProviderTrack(value: unknown): ProviderTrack {
   }
   const coverCacheKey = hasCover ? charBoundedString(record.coverCacheKey, 1, 128) : undefined;
   const video = hasVideo ? parseVideoPartMetadata(record.video) : undefined;
+  const artists = hasArtists ? parseProviderArtistRefs(record.artists, 1) : undefined;
+  const albumId = hasAlbumId
+    ? (() => {
+        if (typeof record.albumId !== "string" || albumProvider(record.albumId) !== "netease") {
+          return invalid();
+        }
+        return record.albumId;
+      })()
+    : undefined;
   return {
     providerId: ref.providerId,
     id: ref.id,
@@ -369,10 +417,131 @@ export function parseProviderTrack(value: unknown): ProviderTrack {
     availability: record.availability as ProviderAvailability,
     ...(coverCacheKey !== undefined ? { coverCacheKey } : {}),
     ...(video !== undefined ? { video } : {}),
+    ...(artists !== undefined ? { artists } : {}),
+    ...(albumId !== undefined ? { albumId } : {}),
+  };
+}
+
+export function parseProviderArtist(value: unknown): ProviderArtist {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
+  const hasAvatar = "avatarCacheKey" in value;
+  const record = exactRecord(value, [
+    "providerId",
+    "id",
+    "name",
+    "description",
+    ...(hasAvatar ? ["avatarCacheKey"] : []),
+  ]);
+  if (record.providerId !== "netease" || typeof record.id !== "string" || artistProvider(record.id) !== "netease") {
+    return invalid();
+  }
+  return {
+    providerId: "netease",
+    id: record.id,
+    name: charBoundedString(record.name, 1, 512),
+    description: charBoundedString(record.description, 0, 16_384, true),
+    ...(hasAvatar ? { avatarCacheKey: charBoundedString(record.avatarCacheKey, 1, 128) } : {}),
+  };
+}
+
+export function parseProviderAlbum(value: unknown): ProviderAlbum {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
+  const hasCover = "coverCacheKey" in value;
+  const record = exactRecord(value, [
+    "providerId",
+    "id",
+    "title",
+    "artist",
+    "artists",
+    "publishDate",
+    "description",
+    "trackCount",
+    ...(hasCover ? ["coverCacheKey"] : []),
+  ]);
+  if (record.providerId !== "netease" || typeof record.id !== "string" || albumProvider(record.id) !== "netease") {
+    return invalid();
+  }
+  const trackCount = record.trackCount === null ? null : unsigned(record.trackCount);
+  if (trackCount !== null && trackCount > 100_000) return invalid();
+  return {
+    providerId: "netease",
+    id: record.id,
+    title: charBoundedString(record.title, 1, 512),
+    artist: charBoundedString(record.artist, 0, 512),
+    artists: parseProviderArtistRefs(record.artists, 0),
+    publishDate: charBoundedString(record.publishDate, 0, 32),
+    description: charBoundedString(record.description, 0, 16_384, true),
+    trackCount,
+    ...(hasCover ? { coverCacheKey: charBoundedString(record.coverCacheKey, 1, 128) } : {}),
+  };
+}
+
+export function parseProviderAlbumDetail(value: unknown): ProviderAlbumDetail {
+  const record = exactRecord(value, ["album", "tracks"]);
+  if (!Array.isArray(record.tracks) || record.tracks.length > 1_000) return invalid();
+  return {
+    album: parseProviderAlbum(record.album),
+    tracks: record.tracks.map(parseProviderTrack),
+  };
+}
+
+export function parseProviderSuggestions(value: unknown): ProviderSuggestions {
+  const record = exactRecord(value, ["keyword", "items"]);
+  if (!Array.isArray(record.items) || record.items.length > 20) return invalid();
+  return {
+    keyword: charBoundedString(record.keyword, 1, 256),
+    items: record.items.map(item => charBoundedString(item, 1, 256)),
+  };
+}
+
+export function parseProviderRecommendedPlaylist(value: unknown): ProviderRecommendedPlaylist {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
+  const hasCover = "coverCacheKey" in value;
+  const record = exactRecord(value, [
+    "providerId",
+    "id",
+    "title",
+    "description",
+    "itemCount",
+    "playCount",
+    ...(hasCover ? ["coverCacheKey"] : []),
+  ]);
+  if (record.providerId !== "netease" || typeof record.id !== "string" || containerProvider(record.id) !== "netease") {
+    return invalid();
+  }
+  const itemCount = unsigned(record.itemCount);
+  if (itemCount > 10_000_000) return invalid();
+  return {
+    providerId: "netease",
+    id: record.id,
+    title: charBoundedString(record.title, 1, 512),
+    description: charBoundedString(record.description, 0, 4096, true),
+    itemCount,
+    playCount: unsigned(record.playCount),
+    ...(hasCover ? { coverCacheKey: charBoundedString(record.coverCacheKey, 1, 128) } : {}),
+  };
+}
+
+export function parseProviderRecommendSongs(value: unknown): ProviderRecommendSongs {
+  const record = exactRecord(value, ["date", "page", "hasMore", "total", "items"]);
+  const date = charBoundedString(record.date, 10, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return invalid();
+  const page = unsigned(record.page);
+  if (page < 1 || typeof record.hasMore !== "boolean" || !Array.isArray(record.items)) return invalid();
+  const total = record.total === null ? null : unsigned(record.total);
+  return {
+    date,
+    page,
+    hasMore: record.hasMore,
+    total,
+    items: record.items.map(parseProviderTrack),
   };
 }
 
 export function parseProviderContainer(value: unknown): ProviderContainer {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
+  const hasSubscribed = "subscribed" in value;
+  const hasSystem = "system" in value;
   const record = exactRecord(value, [
     "providerId",
     "id",
@@ -383,6 +552,8 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
     "description",
     "itemCount",
     "allowedActions",
+    ...(hasSubscribed ? ["subscribed"] : []),
+    ...(hasSystem ? ["system"] : []),
   ]);
   const providerId = parseOnlineProviderId(record.providerId);
   if (typeof record.id !== "string" || containerProvider(record.id) !== providerId) {
@@ -395,6 +566,8 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
   if (record.ownership !== "created" && record.ownership !== "collected") return invalid();
   const itemCount = unsigned(record.itemCount);
   if (itemCount > 10_000_000) return invalid();
+  if (hasSubscribed && typeof record.subscribed !== "boolean") return invalid();
+  if (hasSystem && typeof record.system !== "boolean") return invalid();
   return {
     providerId,
     id: record.id,
@@ -405,6 +578,8 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
     description: charBoundedString(record.description, 0, 4096, true),
     itemCount,
     allowedActions: uniqueEnumArray(record.allowedActions, WRITE_ACTIONS, 10),
+    ...(hasSubscribed ? { subscribed: record.subscribed as boolean } : {}),
+    ...(hasSystem ? { system: record.system as boolean } : {}),
   };
 }
 
@@ -432,6 +607,20 @@ export function parseProviderTrackPage(value: unknown): ProviderPage<ProviderTra
 
 export function parseProviderContainerPage(value: unknown): ProviderPage<ProviderContainer> {
   return parseProviderPage(value, parseProviderContainer);
+}
+
+export function parseProviderArtistPage(value: unknown): ProviderPage<ProviderArtist> {
+  return parseProviderPage(value, parseProviderArtist);
+}
+
+export function parseProviderAlbumPage(value: unknown): ProviderPage<ProviderAlbum> {
+  return parseProviderPage(value, parseProviderAlbum);
+}
+
+export function parseProviderRecommendedPlaylistPage(
+  value: unknown,
+): ProviderPage<ProviderRecommendedPlaylist> {
+  return parseProviderPage(value, parseProviderRecommendedPlaylist);
 }
 
 /**
@@ -594,6 +783,22 @@ export async function nativeProviderCheck(providerId: "netease" | "bilibili"): P
   return valid;
 }
 
+export async function nativeProviderSearchSuggest(
+  providerId: "netease",
+  keyword: string,
+): Promise<ProviderSuggestions> {
+  if (providerId !== "netease") return invalid();
+  const cleaned = charBoundedString(keyword, 1, 256).trim();
+  if (!cleaned) return invalid();
+  return parseProviderSuggestions(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "search.suggest" satisfies NeteaseReadMethod,
+      params: { keyword: cleaned },
+    }),
+  );
+}
+
 export async function nativeProviderSearchSongs(
   providerId: "netease",
   keyword: string,
@@ -613,6 +818,175 @@ export async function nativeProviderSearchSongs(
         page: p,
         pageSize: ps,
       },
+    }),
+  );
+}
+
+export async function nativeProviderSearchArtists(
+  providerId: "netease",
+  keyword: string,
+  page = 1,
+  pageSize = 20,
+): Promise<ProviderPage<ProviderArtist>> {
+  if (providerId !== "netease") return invalid();
+  const p = unsigned(page);
+  const ps = unsigned(pageSize);
+  if (p < 1 || p > 1_000 || ps < 1 || ps > 100) return invalid();
+  return parseProviderArtistPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "search.artists" satisfies NeteaseReadMethod,
+      params: {
+        keyword: charBoundedString(keyword, 1, 200),
+        page: p,
+        pageSize: ps,
+      },
+    }),
+  );
+}
+
+export async function nativeProviderSearchAlbums(
+  providerId: "netease",
+  keyword: string,
+  page = 1,
+  pageSize = 20,
+): Promise<ProviderPage<ProviderAlbum>> {
+  if (providerId !== "netease") return invalid();
+  const p = unsigned(page);
+  const ps = unsigned(pageSize);
+  if (p < 1 || p > 1_000 || ps < 1 || ps > 100) return invalid();
+  return parseProviderAlbumPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "search.albums" satisfies NeteaseReadMethod,
+      params: {
+        keyword: charBoundedString(keyword, 1, 200),
+        page: p,
+        pageSize: ps,
+      },
+    }),
+  );
+}
+
+export async function nativeProviderArtistDetail(
+  providerId: "netease",
+  artistId: string,
+): Promise<ProviderArtist> {
+  if (providerId !== "netease" || artistProvider(artistId) !== "netease") return invalid();
+  return parseProviderArtist(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "artist.detail" satisfies NeteaseReadMethod,
+      params: { artistId },
+    }),
+  );
+}
+
+export async function nativeProviderArtistSongs(
+  providerId: "netease",
+  artistId: string,
+  page = 1,
+  pageSize = 30,
+): Promise<ProviderPage<ProviderTrack>> {
+  if (providerId !== "netease" || artistProvider(artistId) !== "netease") return invalid();
+  const p = unsigned(page);
+  const ps = unsigned(pageSize);
+  if (p < 1 || p > 1_000 || ps < 1 || ps > 100) return invalid();
+  return parseProviderTrackPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "artist.songs" satisfies NeteaseReadMethod,
+      params: { artistId, page: p, pageSize: ps },
+    }),
+  );
+}
+
+export async function nativeProviderArtistAlbums(
+  providerId: "netease",
+  artistId: string,
+  page = 1,
+  pageSize = 20,
+): Promise<ProviderPage<ProviderAlbum>> {
+  if (providerId !== "netease" || artistProvider(artistId) !== "netease") return invalid();
+  const p = unsigned(page);
+  const ps = unsigned(pageSize);
+  if (p < 1 || p > 1_000 || ps < 1 || ps > 100) return invalid();
+  return parseProviderAlbumPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "artist.albums" satisfies NeteaseReadMethod,
+      params: { artistId, page: p, pageSize: ps },
+    }),
+  );
+}
+
+export async function nativeProviderAlbumDetail(
+  providerId: "netease",
+  albumId: string,
+): Promise<ProviderAlbumDetail> {
+  if (providerId !== "netease" || albumProvider(albumId) !== "netease") return invalid();
+  return parseProviderAlbumDetail(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "album.detail" satisfies NeteaseReadMethod,
+      params: { albumId },
+    }),
+  );
+}
+
+export async function nativeProviderDiscoverNewSongs(
+  providerId: "netease",
+): Promise<ProviderPage<ProviderTrack>> {
+  if (providerId !== "netease") return invalid();
+  return parseProviderTrackPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "discover.newSongs" satisfies NeteaseReadMethod,
+      params: {},
+    }),
+  );
+}
+
+export async function nativeProviderRecommendSongs(
+  providerId: "netease",
+): Promise<ProviderRecommendSongs> {
+  if (providerId !== "netease") return invalid();
+  return parseProviderRecommendSongs(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "recommend.songs" satisfies NeteaseReadMethod,
+      params: {},
+    }),
+  );
+}
+
+export async function nativeProviderRecommendPlaylists(
+  providerId: "netease",
+  page = 1,
+  pageSize = 20,
+): Promise<ProviderPage<ProviderRecommendedPlaylist>> {
+  if (providerId !== "netease") return invalid();
+  const p = unsigned(page);
+  const ps = unsigned(pageSize);
+  if (p < 1 || p > 1_000 || ps < 1 || ps > 100) return invalid();
+  return parseProviderRecommendedPlaylistPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "recommend.playlists" satisfies NeteaseReadMethod,
+      params: { page: p, pageSize: ps },
+    }),
+  );
+}
+
+export async function nativeProviderPersonalFm(
+  providerId: "netease",
+): Promise<ProviderPage<ProviderTrack>> {
+  if (providerId !== "netease") return invalid();
+  return parseProviderTrackPage(
+    await invokeProvider(PROVIDER_COMMANDS.read, {
+      providerId,
+      method: "recommend.personalFm" satisfies NeteaseReadMethod,
+      params: {},
     }),
   );
 }
@@ -813,6 +1187,18 @@ export function parseProviderWriteRequest(value: unknown): ProviderWriteRequest 
     if (providerId !== "netease" || typeof o.containerId !== "string" || containerProvider(o.containerId) !== providerId || typeof o.subscribed !== "boolean") return invalid();
     return { providerId, accountId, operation: { kind, containerId: o.containerId, subscribed: o.subscribed } };
   }
+  if (kind === "createPlaylist") {
+    const o = exactRecord(r.operation, ["kind", "name"]);
+    if (providerId !== "netease") return invalid();
+    const name = charBoundedString(o.name, 1, 100).trim();
+    if (!name) return invalid();
+    return { providerId, accountId, operation: { kind, name } };
+  }
+  if (kind === "deletePlaylist") {
+    const o = exactRecord(r.operation, ["kind", "containerId"]);
+    if (providerId !== "netease" || typeof o.containerId !== "string" || containerProvider(o.containerId) !== providerId) return invalid();
+    return { providerId, accountId, operation: { kind, containerId: o.containerId } };
+  }
   if (kind !== "addItems" && kind !== "removeItems") return invalid();
   const o = exactRecord(r.operation, ["kind", "containerId", "trackIds"]);
   if (typeof o.containerId !== "string" || containerProvider(o.containerId) !== providerId || !Array.isArray(o.trackIds) || !o.trackIds.length || o.trackIds.length > 100 || o.trackIds.some(t => typeof t !== "string" || decodeTrackRef(t)?.providerId !== providerId)) return invalid();
@@ -831,7 +1217,13 @@ export async function nativeProviderWrite(request: ProviderWriteRequest, verifyO
   const input = parseProviderWriteRequest(request);
   const o = input.operation;
   const revision = providerSessionRevision(input.providerId);
-  const key = `${input.providerId}:${revision}:${input.accountId}:${o.kind === "setLiked" ? o.trackId : o.containerId}`;
+  const targetKey =
+    o.kind === "setLiked"
+      ? o.trackId
+      : o.kind === "createPlaylist"
+        ? `playlist-create:${o.name}`
+        : o.containerId;
+  const key = `${input.providerId}:${revision}:${input.accountId}:${targetKey}`;
   const unresolved = unresolvedWrites.get(key);
   if (unresolved && (!verifyOnly || JSON.stringify(unresolved.request) !== JSON.stringify(input))) throw new ProviderAdapterError("QMG-PROVIDER-001", "outcome_unknown");
   if (writesInFlight.has(key)) throw new ProviderAdapterError("QMG-PROVIDER-001", "cancelled");

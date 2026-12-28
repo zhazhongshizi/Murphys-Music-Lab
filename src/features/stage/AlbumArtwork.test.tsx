@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AcquireCoverObjectUrlOptions, CoverObjectUrlLease } from "../../backend/coverAdapter";
@@ -34,6 +34,32 @@ describe("AlbumArtwork", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("defers offscreen NetEase thumbnails and keeps the stage key independent", async () => {
+    const key = "ne_" + "a".repeat(64);
+    let show!: () => void;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: IntersectionObserverCallback) {
+        show = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      acquireCoverObjectUrlMock.mockImplementation(async (id: string) => makeLease(id, "blob:" + id));
+      const track = { ...TRACK, coverCacheKey: key };
+      const view = render(<AlbumArtwork compact track={track} />);
+      expect(acquireCoverObjectUrlMock).not.toHaveBeenCalled();
+      await act(async () => show());
+      expect(acquireCoverObjectUrlMock.mock.calls[0]?.[0]).toBe(key + "_300");
+      await act(async () => view.rerender(<AlbumArtwork track={track} />));
+      expect(acquireCoverObjectUrlMock.mock.calls[1]?.[0]).toBe(key);
+      view.unmount();
+      acquireCoverObjectUrlMock.mockClear();
+      render(<AlbumArtwork compact track={TRACK} />);
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledWith(TRACK.coverCacheKey, expect.anything());
+    } finally { vi.unstubAllGlobals(); }
+  });
 
   it("成功获取共享封面租约后显示 Blob 图片，并在卸载时释放租约", async () => {
     const lease = makeLease("album-mid-1", "blob:cover-1");

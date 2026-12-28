@@ -620,3 +620,89 @@ fn background_worker_refills_after_fifth_track_without_the_discovery_view() {
     assert_eq!(session.queue.snapshot().items.len(), 15);
     assert_eq!(feed.calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn netease_personal_fm_reuses_radar_lifecycle_refills_and_isolates_provider_logout() {
+    let netease = crate::multi_provider::netease::tests::service();
+    let test = crate::playback_session::tests::netease_radar_session(netease.clone());
+
+    let bad_seed: QueueTrack = serde_json::from_value(serde_json::json!({
+        "id": "qq-song-1",
+        "title": "QQ",
+        "artist": "Artist",
+        "album": "",
+        "durationMs": 120000
+    }))
+    .unwrap();
+    assert!(NeteaseFmSeed::new(vec![bad_seed]).is_err());
+
+    let seed_track: QueueTrack = serde_json::from_value(serde_json::json!({
+        "providerId": "netease",
+        "id": "netease:track:1",
+        "title": "Fixture song",
+        "artist": "Fixture artist",
+        "album": "Fixture album",
+        "durationMs": 120000
+    }))
+    .unwrap();
+    let seed = NeteaseFmSeed::new(vec![seed_track.clone(), seed_track]).unwrap();
+    let snapshot = test
+        .session
+        .start_netease_fm(netease.clone(), seed)
+        .unwrap();
+    assert_eq!(snapshot.queue.items.len(), 10);
+    assert_eq!(snapshot.queue.items[0].id, "netease:track:1");
+    assert_eq!(snapshot.mode, PlaybackMode::Sequence);
+    assert_eq!(
+        snapshot.player.current_track.as_ref().unwrap().id,
+        "netease:track:1"
+    );
+
+    // Pause suspends refill; resume continues without losing FM ownership.
+    playing_at(&test.session, 4);
+    test.session.pause().unwrap();
+    assert!(test.session.prepare_radar_refill().is_none());
+    test.session.play().unwrap();
+    let (epoch, reader, ids) = test.session.prepare_radar_refill().unwrap();
+    test.session.refill_radar(epoch, reader, ids);
+    assert_eq!(test.session.queue.snapshot().items.len(), 15);
+
+    // QQ logout invalidation must NOT cancel an active NetEase Personal FM session.
+    test.session
+        .invalidate_provider_at(
+            crate::multi_provider::ProviderId::Qqmusic,
+            test.session.play_intent_token(),
+        )
+        .unwrap();
+    assert!(test.session.radar.lock().unwrap().is_some());
+
+    // NetEase logout cancels NetEase FM and revokes further refills.
+    netease
+        .registry
+        .sign_out(crate::multi_provider::OnlineProviderId::Netease)
+        .unwrap();
+    test.session
+        .invalidate_provider_at(
+            crate::multi_provider::ProviderId::Netease,
+            test.session.play_intent_token(),
+        )
+        .unwrap();
+    assert!(test.session.radar.lock().unwrap().is_none());
+    assert!(test
+        .session
+        .start_netease_fm(netease, NeteaseFmSeed::default())
+        .is_err());
+}
+
+#[test]
+fn netease_personal_fm_external_queue_edit_cancels_refills() {
+    let netease = crate::multi_provider::netease::tests::service();
+    let test = crate::playback_session::tests::netease_radar_session(netease.clone());
+    test.session
+        .start_netease_fm(netease, NeteaseFmSeed::default())
+        .unwrap();
+    playing_at(&test.session, 4);
+    test.session.replace_queue(vec![]).unwrap();
+    assert!(test.session.radar.lock().unwrap().is_none());
+    assert!(test.session.prepare_radar_refill().is_none());
+}
