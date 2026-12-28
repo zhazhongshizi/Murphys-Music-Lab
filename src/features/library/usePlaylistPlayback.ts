@@ -14,14 +14,14 @@ export function usePlaylistPlayback(
   const pending = useRef<number | null>(null);
   useEffect(() => () => { generation.current++; }, [generation]);
 
-  async function handlePlayAll() {
+  async function handlePlayAll(target = playlist) {
     const requestGeneration = generation.current;
-    if (!playlist || blocked || pending.current === requestGeneration) return;
+    if (!target || blocked || pending.current === requestGeneration) return;
     const isCurrent = () => generation.current === requestGeneration;
     pending.current = requestGeneration;
     setPlaylistPlaybackBusy(true);
     try {
-      const songs = await readPlaylistSongs(playlist, requestGeneration, isCurrent, page => setQueueNotice(`正在读取全部歌曲（第 ${page} 页）…`));
+      const songs = await readPlaylistSongs(target, requestGeneration, isCurrent, page => setQueueNotice(`正在读取全部歌曲（第 ${page} 页）…`));
       if (!songs?.length || !isCurrent()) return;
       const result = await replaceAndPlayCatalogTracks(songs, "preserve", isCurrent);
       if (!result || !isCurrent()) return;

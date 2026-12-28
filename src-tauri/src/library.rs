@@ -53,6 +53,8 @@ pub struct PlaylistSummary {
     pub title: String,
     pub description: String,
     pub song_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_cache_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -92,6 +94,7 @@ pub struct CreatedPlaylist {
 
 pub struct LibraryService {
     provider: Arc<dyn ProviderRequestPort>,
+    covers: Option<Arc<crate::cover::CoverService>>,
 }
 
 pub trait LibraryPort: Send + Sync {
@@ -132,7 +135,12 @@ impl LibraryPort for LibraryService {
 
 impl LibraryService {
     pub fn new(provider: Arc<dyn ProviderRequestPort>) -> Self {
-        Self { provider }
+        Self { provider, covers: None }
+    }
+
+    pub fn with_covers(mut self, covers: Option<Arc<crate::cover::CoverService>>) -> Self {
+        self.covers = covers;
+        self
     }
 
     pub fn playlists(
@@ -152,7 +160,7 @@ impl LibraryService {
         )?;
         let wire: WirePlaylistPage = serde_json::from_value(Value::Object(result.0))
             .map_err(|_| LibraryError::UpstreamSchemaChanged)?;
-        wire.normalize(result.1)
+        wire.normalize(result.1, self.covers.as_deref())
     }
 
     pub fn liked_songs(
@@ -198,7 +206,7 @@ impl LibraryService {
             }
             let current_summary: WirePlaylistSummary = serde_json::from_value(raw_summary)
                 .map_err(|_| LibraryError::UpstreamSchemaChanged)?;
-            let current_summary = current_summary.normalize(None)?;
+            let current_summary = current_summary.normalize(None, None)?;
             if let Some(existing) = &summary {
                 if existing != &current_summary {
                     return Err(LibraryError::UpstreamSchemaChanged);
@@ -541,7 +549,7 @@ struct WirePlaylistPage {
 }
 
 impl WirePlaylistPage {
-    fn normalize(self, warning_count: usize) -> Result<PlaylistPage, LibraryError> {
+    fn normalize(self, warning_count: usize, covers: Option<&crate::cover::CoverService>) -> Result<PlaylistPage, LibraryError> {
         if self.page == 0
             || self.page > MAX_PAGE
             || self.items.len() > MAX_PAGE_SIZE as usize
@@ -558,7 +566,7 @@ impl WirePlaylistPage {
             items: self
                 .items
                 .into_iter()
-                .map(|item| item.normalize(Some(self.kind)))
+                .map(|item| item.normalize(Some(self.kind), covers))
                 .collect::<Result<Vec<_>, _>>()?,
         })
     }
@@ -578,7 +586,7 @@ struct WirePlaylistSummary {
 }
 
 impl WirePlaylistSummary {
-    fn normalize(self, kind: Option<PlaylistKind>) -> Result<PlaylistSummary, LibraryError> {
+    fn normalize(self, kind: Option<PlaylistKind>, covers: Option<&crate::cover::CoverService>) -> Result<PlaylistSummary, LibraryError> {
         validate_id(&self.id)?;
         validate_text(&self.title, false)?;
         validate_text(&self.description, true)?;
@@ -592,7 +600,7 @@ impl WirePlaylistSummary {
         {
             return Err(LibraryError::UpstreamSchemaChanged);
         }
-        if let Some(cover_url) = self.cover_url {
+        if let Some(cover_url) = &self.cover_url {
             if cover_url.len() > 2_048 || !cover_url.starts_with("https://") {
                 return Err(LibraryError::UpstreamSchemaChanged);
             }
@@ -603,6 +611,7 @@ impl WirePlaylistSummary {
             title: self.title,
             description: self.description,
             song_count: self.song_count,
+            cover_cache_key: self.cover_url.as_deref().and_then(|url| covers?.register_playlist(url)),
         })
     }
 }
@@ -773,16 +782,21 @@ mod tests {
         let provider = FakeProvider::new(vec![success(json!({
             "kind":"created","items":[{
                 "id":"991","editableId":"88","title":"夜航","description":"",
-                "coverUrl":null,"songCount":12,"listenCount":3
+                "coverUrl":"https://qpic.y.qq.com/music_cover/test/300","songCount":12,"listenCount":3
             }],"page":1,"hasMore":false,"total":1
         }))]);
-        let service = LibraryService::new(provider);
+        let root = std::env::temp_dir().join(format!("playlist-cover-{}", uuid::Uuid::new_v4()));
+        let covers = Arc::new(crate::cover::CoverService::new(root.clone()).unwrap());
+        let service = LibraryService::new(provider).with_covers(Some(covers));
 
         let page = service
             .playlists(PlaylistKind::Created, 1, 20)
             .expect("page");
         assert_eq!(page.items[0].id, "991");
         assert_eq!(page.items[0].editable_id.as_deref(), Some("88"));
+        assert!(page.items[0].cover_cache_key.as_deref().unwrap().starts_with("pl_"));
+        assert!(!serde_json::to_string(&page).unwrap().contains("https://"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

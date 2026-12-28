@@ -114,7 +114,7 @@ impl NeteaseService {
         let v = self.call(generation, method, params)?;
         let covers = self.covers.get().map(|c| c.as_ref());
         if method == "library.container" {
-            return public_container(&v);
+            return public_container(&v, covers);
         }
         if method == "song.detail" {
             return public_track(&v, covers);
@@ -152,7 +152,7 @@ impl NeteaseService {
                 .iter()
                 .map(|item| public_recommended_playlist(item, covers))
                 .collect(),
-            _ => raw_items.iter().map(public_container).collect(),
+            _ => raw_items.iter().map(|item| public_container(item, covers)).collect(),
         };
         if method == "recommend.songs" {
             let date = v["date"]
@@ -457,7 +457,7 @@ fn public_recommended_playlist(
     }
     Ok(out)
 }
-fn public_container(v:&Value)->Result<Value,Error> {
+fn public_container(v:&Value, covers: Option<&crate::cover::CoverService>)->Result<Value,Error> {
     let id=format!("netease:playlist:{}",v["id"].as_str().ok_or(Error::Schema)?);
     if identity::container_provider(&id)!=Ok(ProviderId::Netease){return Err(Error::Schema);}
     let ownership=v["ownership"].as_str().filter(|s|matches!(*s,"created"|"collected")).ok_or(Error::Schema)?;
@@ -466,6 +466,9 @@ fn public_container(v:&Value)->Result<Value,Error> {
     let description=v["description"].as_str().filter(|s|s.chars().count()<=4096).ok_or(Error::Schema)?;
     let item_count=v["itemCount"].as_u64().filter(|c|*c<=10_000_000).ok_or(Error::Schema)?;
     let mut out = json!({"providerId":"netease","id":id,"kind":"playlist","ownership":ownership,"owner":{"providerId":"netease","id":owner_id},"title":title,"description":description,"itemCount":item_count,"allowedActions":v["allowedActions"]});
+    if let Some(key) = v["coverUrl"].as_str().and_then(|url| covers?.register_netease(url)) {
+        out["coverCacheKey"] = Value::String(key);
+    }
     if let Some(subscribed) = v.get("subscribed").and_then(Value::as_bool) {
         out["subscribed"] = Value::Bool(subscribed);
     }

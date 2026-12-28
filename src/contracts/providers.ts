@@ -121,6 +121,7 @@ export interface ProviderVideo {
   readonly availability: ProviderAvailability;
 }
 export interface ProviderContainer {
+  readonly coverCacheKey?: string;
   readonly providerId: OnlineProviderId;
   readonly id: string;
   readonly kind: "playlist" | "favoriteFolder";

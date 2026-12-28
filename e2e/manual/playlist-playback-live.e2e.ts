@@ -187,9 +187,9 @@ describe("QQ Music GUI live playlist and playback acceptance", () => {
 
     await $('button=歌单').click();
 
-    const firstPlaylist = await $('button=打开歌单');
+    const firstPlaylist = await $('.record-row .playlist-open[aria-label="打开歌单"]');
     await firstPlaylist.waitForDisplayed({ timeout: 30_000 });
-    const playlistTitle = (await $(".playlist-card h3").getText()).trim();
+    const playlistTitle = (await $(".record-row h3").getText()).trim();
     await firstPlaylist.click();
 
     const back = await $('button*=返回全部歌单');

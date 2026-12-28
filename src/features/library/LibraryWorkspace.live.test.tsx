@@ -281,7 +281,26 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
     expect(playMock).toHaveBeenCalledTimes(2);
   });
 
-  it("从真实歌单卡片打开详情并返回列表", async () => {
+  it("唱片机预览与分类切换不读歌曲，显式播放才替换队列", async () => {
+    const user = userEvent.setup();
+    playlistsMock.mockImplementation((kind: "created" | "favorite") => Promise.resolve({
+      kind, page: 1, hasMore: false, total: 1, warningCount: 0,
+      items: kind === "created"
+        ? [{ id: "991", editableId: "88", title: "晴天", description: "", songCount: 1 }]
+        : [{ id: "992", title: "夜航收藏", description: "", songCount: 1 }],
+    }));
+    renderWorkspace("playlists");
+    await user.click(await screen.findByRole("button", { name: "我收藏的 · 1" }));
+    await user.click(screen.getByRole("button", { name: "预览下一张唱片" }));
+    expect(playlistSongsMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "播放全部 夜航收藏" }));
+    await waitFor(() => expect(playMock).toHaveBeenCalledWith(SONG.id, 2));
+    expect(playlistSongsMock).toHaveBeenCalledWith("992", expect.any(Number), 1, 50, undefined);
+    expect(screen.getByRole("heading", { name: "我的歌单" })).toBeInTheDocument();
+  });
+
+  it("从歌单索引打开详情并返回列表", async () => {
     const user = userEvent.setup();
     renderWorkspace("playlists");
     expect(await screen.findByText("我创建的 · 1")).toBeInTheDocument();
@@ -429,7 +448,7 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
 
     renderWorkspace("playlists");
     expect(await screen.findByText("创建歌单暂时不可用")).toBeInTheDocument();
-    expect(screen.getByText("夜航收藏")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "夜航收藏" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重新读取创建歌单" }));
     await waitFor(() => {
       expect(playlistsMock.mock.calls.filter(([kind]) => kind === "created")).toHaveLength(2);
@@ -448,7 +467,7 @@ it.each(["discover", "search"] as const)("gates the %s online view through signe
 
     renderWorkspace("playlists");
     expect(await screen.findByText("收藏歌单暂时不可用")).toBeInTheDocument();
-    expect(screen.getByText("我喜欢")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "我喜欢" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重新读取收藏歌单" }));
     await waitFor(() => {
       expect(playlistsMock.mock.calls.filter(([kind]) => kind === "favorite")).toHaveLength(2);

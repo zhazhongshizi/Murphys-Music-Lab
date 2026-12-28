@@ -1,6 +1,6 @@
 [package]
 name = "qqmusic-gui"
-version = "3.1.1"
+version = "3.1.2"
 description = "Murphy’s Music Lab — a local-first music player"
 authors = ["QQ Music GUI contributors"]
 edition = "2021"

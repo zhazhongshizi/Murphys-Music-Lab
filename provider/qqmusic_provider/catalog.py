@@ -505,9 +505,14 @@ def _playlist(value: object) -> dict[str, object]:
     item = _mapping(value)
     cover_url = _cover(item)
     nested_cover = item.get("cover")
-    if cover_url is None and isinstance(nested_cover, Mapping):
-        for key in ("default_url", "small_url", "medium_url", "big_url"):
-            candidate = nested_cover.get(key)
+    if cover_url is None:
+        # Account lists may supply a large cover or a pre-composed album mosaic.
+        candidates = [item.get(key) for key in ("picurl", "bigpic_url", "album_pic_url")]
+        if isinstance(nested_cover, Mapping):
+            candidates.extend(nested_cover.get(key) for key in (
+                "default_url", "small_url", "medium_url", "big_url",
+            ))
+        for candidate in candidates:
             if not isinstance(candidate, str):
                 continue
             # QQ still returns HTTP links for these HTTPS-capable image hosts.

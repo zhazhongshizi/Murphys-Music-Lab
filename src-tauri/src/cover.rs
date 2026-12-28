@@ -291,8 +291,16 @@ impl CoverService {
         self.get_with_kind(CoverKind::Artist, raw_key)
     }
 
-    /// Only catalog responses can register URLs. IPC accepts an opaque digest.
+    /// Only catalog and library responses can register URLs. IPC accepts an opaque digest.
     pub fn register_playlist(&self, url: &str) -> Option<String> {
+        self.register_list_image("pl", url)
+    }
+
+    pub fn register_folder(&self, url: &str) -> Option<String> {
+        self.register_list_image("bf", url)
+    }
+
+    fn register_list_image(&self, prefix: &str, url: &str) -> Option<String> {
         let parsed = Url::parse(url).ok()?;
         if parsed.scheme() != "https"
             || !parsed.username().is_empty()
@@ -300,7 +308,7 @@ impl CoverService {
         {
             return None;
         }
-        let key = format!("pl_{:x}", Sha256::digest(url.as_bytes()));
+        let key = format!("{prefix}_{:x}", Sha256::digest(url.as_bytes()));
         let mut urls = self
             .playlist_urls
             .lock()
@@ -331,6 +339,12 @@ impl CoverService {
     pub fn get_playlist(&self, raw_key: &str) -> Result<CoverPayload, CoverError> {
         if raw_key.starts_with("ne_") {
             return self.get_with_kind(CoverKind::Netease, raw_key);
+        }
+        if raw_key.starts_with("bf_") {
+            return self.get_bilibili_while(raw_key, &|| true, false, || {
+                self.playlist_urls.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .to_back(raw_key).cloned().ok_or(CoverError::CoverUnavailable)
+            });
         }
         self.get_with_kind(CoverKind::Playlist, raw_key)
     }
@@ -788,6 +802,18 @@ mod tests {
         service.set_bilibili_lookup(|_, _| Ok("https://i0.hdslb.com/bfs/archive/fixture.jpg".into()));
         assert_eq!(service.get("bili_BV17x411w7KC"), Err(CoverError::RedirectRejected));
         assert_eq!(transport.calls.lock().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn folder_covers_keep_bilibili_host_checks() {
+        let root = root("bili-folder");
+        let transport = Arc::new(FakeTransport::new(vec![jpeg_response()]));
+        let service = CoverService::with_parts(root.clone(), Arc::new(PublicResolver), transport).unwrap();
+        let key = service.register_folder("https://i0.hdslb.com/bfs/archive/folder.jpg").unwrap();
+        assert!(key.starts_with("bf_") && service.get_playlist(&key).is_ok());
+        let invalid = service.register_folder("https://y.gtimg.cn/folder.jpg").unwrap();
+        assert_eq!(service.get_playlist(&invalid), Err(CoverError::UnsafeUrl));
         let _ = fs::remove_dir_all(root);
     }
 

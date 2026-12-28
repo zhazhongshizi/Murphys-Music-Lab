@@ -1,4 +1,5 @@
-import { PlaylistActions, PlaylistCreator } from "./PlaylistControls";
+import { PlaylistCreator } from "./PlaylistControls";
+import { PlaylistTurntable } from "./PlaylistTurntable";
 import { hasPlaybackTransport } from "../../backend/playbackTransport";
 import { useEffect, useRef, useState } from "react";
 
@@ -261,6 +262,8 @@ export default function LibraryWorkspace({
     page: remote || section !== "liked" ? remotePage : 1, onSelect: setSelectedId });
   const [createdRetry, setCreatedRetry] = useState(0);
   const [favoriteRetry, setFavoriteRetry] = useState(0);
+  const [playlistKind, setPlaylistKind] = useState<"created" | "favorite" | null>(null);
+  const lastPlaylist = useRef<string | undefined>(undefined);
   const [newPlaylistName, setNewPlaylistName] = useState<string | null>(null);
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
   const [libraryNotice, setLibraryNotice] = useState("");
@@ -289,7 +292,8 @@ export default function LibraryWorkspace({
   useEffect(() => {
     playlistGeneration.current++;
     setPlaylistPlaybackBusy(false);
-  }, [section, initialSection, setPlaylistPlaybackBusy]);
+    setQueueNotice("");
+  }, [section, initialSection, qqBrowseActive, accountKey, setPlaylistPlaybackBusy, setQueueNotice]);
 
   useEffect(() => {
     setSection(initialSection);
@@ -408,6 +412,13 @@ export default function LibraryWorkspace({
   const createdPlaylists: readonly PlaylistSummary[] = createdPlaylistsState.state === "ready"
     ? createdPlaylistsState.page.items
     : [];
+  const groups = [
+    { kind: "created", title: "我创建的", label: "创建歌单", data: createdPlaylistsState, retry: setCreatedRetry },
+    { kind: "favorite", title: "我收藏的", label: "收藏歌单", data: favoritePlaylistsState, retry: setFavoriteRetry },
+  ] as const;
+  const activeKind = playlistKind ?? (createdPlaylistsState.state === "error" ||
+    (createdPlaylistsState.state === "ready" && !createdPlaylists.length && favoritePlaylistsState.state === "ready" && favoritePlaylistsState.page.items.length)
+    ? "favorite" : "created");
   const activeArtist = openedEntity;
   const sourceGesture = useRef<SourceGesture | null>(null);
   const sourceNavigation = remote ? null : section === "liked" || section === "discover" ? (
@@ -452,6 +463,7 @@ export default function LibraryWorkspace({
     setQueueNotice("");
     setSelectedId("");
     setInspectedPlaylistTrack(null);
+    lastPlaylist.current = playlist.id;
     setPlaylistDetail({ state: "loading", playlist, page });
     try {
       const result = await getPlaylistSongs(
@@ -648,11 +660,11 @@ export default function LibraryWorkspace({
             <span className="section-label">RECORD CATALOG</span>
             <h1>{playlistDetail.state !== "idle" ? playlistDetail.playlist.title : heading.title}</h1>
             {sourceNavigation}
-            <p>{playlistDetail.state !== "idle"
+            {(remote || section !== "playlists" || playlistDetail.state !== "idle") && <p>{playlistDetail.state !== "idle"
               ? `${playlistDetail.playlist.songCount} 首歌曲 · QQ 音乐实时歌单`
               : neteaseDiscoverActive
                 ? "新歌、每日推荐、私人 FM 与推荐歌单"
-                : liveCatalog.state === "preview" && section !== "playlists" && section !== "organizer" ? "本地界面预览 · 5 首编辑精选" : heading.subtitle}</p>
+                : liveCatalog.state === "preview" && section !== "playlists" && section !== "organizer" ? "本地界面预览 · 5 首编辑精选" : heading.subtitle}</p>}
           </div>
           {playlistDetail.state !== "idle" || (!remote && canInspect) ? (
             <div className="playlist-detail__actions">
@@ -833,69 +845,65 @@ export default function LibraryWorkspace({
           ) : liveAccountRuntime && authSnapshot.state === "unavailable" ? (
             <div role="alert" className="catalog-empty"><p>账号恢复失败</p><span>请打开账号面板重新登录。</span></div>
           ) : (
-            <div className="playlist-workspace">
-              <section aria-labelledby="created-playlists-title">
+            <div className={remote ? "playlist-workspace" : "record-workspace"}>
+              {!remote && (
                 <div className="playlist-heading">
-                  <h2 id="created-playlists-title">我创建的{createdPlaylistsState.state === "ready" ? ` · ${createdPlaylistsState.page.total}` : ""}</h2>
-                  {!remote && <PlaylistCreator name={newPlaylistName} change={setNewPlaylistName}
+                  <nav className="record-tabs" aria-label="歌单分类">
+                    {groups.map(({ kind, title, data }) => (
+                      <button key={kind} type="button" aria-pressed={activeKind === kind}
+                        onClick={() => { setPlaylistKind(kind); setArmedDeleteId(""); }}>
+                        {title}{data.state === "ready" ? ` · ${data.page.total}` : ""}
+                      </button>
+                    ))}
+                  </nav>
+                  {activeKind === "created" && <PlaylistCreator name={newPlaylistName} change={setNewPlaylistName}
                     disabled={creatingPlaylist} submit={handleCreatePlaylist} />}
                 </div>
-                {libraryNotice ? <p aria-live="polite" className="organizer-message">{libraryNotice}</p> : null}
-                {createdPlaylistsState.state === "loading" || createdPlaylistsState.state === "idle" ? (
-                  <div aria-live="polite" className="catalog-empty catalog-empty--section"><p>正在读取创建歌单</p></div>
-                ) : createdPlaylistsState.state === "error" ? (
-                  <div role="alert" className="catalog-empty catalog-empty--section">
-                    <p>创建歌单暂时不可用</p><span>收藏歌单仍会独立显示。</span>
-                    <button className="text-button text-button--primary" onClick={() => setCreatedRetry((value) => value + 1)} type="button">重新读取创建歌单</button>
-                  </div>
-                ) : createdPlaylistsState.state === "ready" && createdPlaylistsState.page.items.length === 0 ? (
-                  <div className="catalog-empty catalog-empty--section"><p>还没有创建歌单</p></div>
-                ) : <div className="playlist-grid">
-                  {createdPlaylists.map((playlist) => (
-                    <article className="playlist-card" key={playlist.id}>
-                      <span className="section-label">CREATED</span>
-                      <h3>{playlist.title}</h3><p>{playlist.songCount} 首歌曲</p>
-                      {remote ? (
-                        <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)}
-                          ref={playlist.id === createdPlaylists[0]?.id ? playlistReturnRef : undefined} type="button">打开歌单</button>
-                      ) : (
-                        <PlaylistActions title={playlist.title} open={() => void openPlaylist(playlist)}
-                          openRef={playlist.id === createdPlaylists[0]?.id ? playlistReturnRef : undefined}
-                          action={playlist.editableId ? {
+              )}
+              {libraryNotice && <p aria-live="polite" className="organizer-message">{libraryNotice}</p>}
+              {groups.map(({ kind, title, label, data, retry }) => {
+                if (!remote && kind !== activeKind && data.state !== "error") return null;
+                return (
+                  <section key={kind} aria-label={title}>
+                    {remote && <h2>{title}{data.state === "ready" ? ` · ${data.page.total}` : ""}</h2>}
+                    {data.state === "error" ? (
+                      <div role="alert" className="catalog-empty catalog-empty--section">
+                        <p>{label}暂时不可用</p>
+                        <button className="text-button text-button--primary" onClick={() => retry(v => v + 1)} type="button">重新读取{label}</button>
+                      </div>
+                    ) : data.state !== "ready" ? (
+                      <div aria-live="polite" className="catalog-empty catalog-empty--section"><p>正在读取{label}</p></div>
+                    ) : !data.page.items.length ? (
+                      <div className="catalog-empty catalog-empty--section"><p>还没有{label}</p></div>
+                    ) : remote ? (
+                      <div className="playlist-grid">
+                        {data.page.items.map((playlist, i) => (
+                          <article className="playlist-card" key={playlist.id}>
+                            <span className="section-label">{kind.toUpperCase()}</span>
+                            <h3>{playlist.title}</h3><p>{playlist.songCount} 首歌曲</p>
+                            <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)}
+                              ref={kind === "created" && i === 0 ? playlistReturnRef : undefined} type="button">打开歌单</button>
+                          </article>
+                        ))}
+                      </div>
+                    ) : (
+                      <PlaylistTurntable key={accountKey} initialId={lastPlaylist.current} returnRef={playlistReturnRef}
+                        busy={playlistPlaybackBusy || playlistBatchBusy}
+                        items={data.page.items.map(playlist => ({
+                          ...playlist, count: playlist.songCount,
+                          open: () => void openPlaylist(playlist),
+                          play: () => void handlePlayAll(playlist),
+                          action: kind === "favorite" ? {
+                            label: "取消收藏", run: () => void handleFavoritePlaylist(playlist, false),
+                          } : playlist.editableId ? {
                             label: "删除歌单", run: () => void handleDeletePlaylist(playlist),
                             confirming: armedDeleteId === playlist.id, cancel: () => setArmedDeleteId(""),
-                          } : undefined} />
-                      )}
-                    </article>
-                  ))}
-                </div>}
-              </section>
-              <section aria-labelledby="favorite-playlists-title">
-                <h2 id="favorite-playlists-title">我收藏的{favoritePlaylistsState.state === "ready" ? ` · ${favoritePlaylistsState.page.total}` : ""}</h2>
-                {favoritePlaylistsState.state === "loading" || favoritePlaylistsState.state === "idle" ? (
-                  <div aria-live="polite" className="catalog-empty catalog-empty--section"><p>正在读取收藏歌单</p></div>
-                ) : favoritePlaylistsState.state === "error" ? (
-                  <div role="alert" className="catalog-empty catalog-empty--section">
-                    <p>收藏歌单暂时不可用</p><span>创建歌单仍会独立显示。</span>
-                    <button className="text-button text-button--primary" onClick={() => setFavoriteRetry((value) => value + 1)} type="button">重新读取收藏歌单</button>
-                  </div>
-                ) : favoritePlaylistsState.state === "ready" && favoritePlaylistsState.page.items.length === 0 ? (
-                  <div className="catalog-empty catalog-empty--section"><p>还没有收藏歌单</p></div>
-                ) : <div className="playlist-grid">
-                  {favoritePlaylistsState.state === "ready" ? favoritePlaylistsState.page.items.map((playlist) => (
-                    <article className="playlist-card" key={playlist.id}>
-                      <span className="section-label">FAVORITE</span>
-                      <h3>{playlist.title}</h3><p>{playlist.songCount} 首歌曲</p>
-                      {remote ? (
-                        <button className="text-button text-button--primary" onClick={() => void openPlaylist(playlist)} type="button">打开歌单</button>
-                      ) : (
-                        <PlaylistActions title={playlist.title} open={() => void openPlaylist(playlist)}
-                          action={{ label: "取消收藏", run: () => void handleFavoritePlaylist(playlist, false) }} />
-                      )}
-                    </article>
-                  )) : null}
-                </div>}
-              </section>
+                          } : undefined,
+                        }))} />
+                    )}
+                  </section>
+                );
+              })}
             </div>
           )
         ) : section === "liked" && liveAccountRuntime && authRecovering ? (

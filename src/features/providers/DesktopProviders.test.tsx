@@ -81,6 +81,18 @@ async function open(variant: "default" | "rhine", id: NewProviderId = "netease",
   }
   return view;
 }
+it.each(["netease", "bilibili"] as const)("plays the selected %s record from the shelf without opening details", async id => {
+  await open("default", id);
+  fireEvent.click(screen.getByRole("button", { name: "自建" }));
+  const play = await screen.findByRole("button", { name: "播放全部 自建容器" });
+  expect(api.nativeProviderLibraryVideos).not.toHaveBeenCalled();
+  expect(api.nativeProviderLibraryTracks).not.toHaveBeenCalled();
+  fireEvent.click(play);
+  await waitFor(() => expect(nativeQueuePlay).toHaveBeenCalledExactlyOnceWith(id === "netease" ? song.id : part.id, 2));
+  expect(api.nativeProviderContainer).not.toHaveBeenCalled();
+  expect(api.nativeProviderWrite).not.toHaveBeenCalled();
+});
+
 describe.each(["default", "rhine"] as const)("%s full provider desktop", variant => {
   it("disabled sources use only local status and never start QR, restore or library requests", async () => {
     statuses.netease = disabled("netease"); await open(variant);
@@ -327,7 +339,7 @@ describe.each(["default", "rhine"] as const)("%s full provider desktop", variant
       expect(view.container.querySelector(".catalog-inspector")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "曲目检视栏" }));
       expect(view.container.querySelector(".catalog-inspector")).not.toBeNull();
-      expect(view.container.querySelector(".playlist-grid .playlist-card")).not.toBeNull();
+      expect(view.container.querySelector(".record-shelf .record-row")).not.toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "打开歌单" }));
       await screen.findByRole("checkbox", { name: "网易歌曲" });
       expect(view.container.querySelector("table.catalog-table")).not.toBeNull();

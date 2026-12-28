@@ -812,6 +812,11 @@
           "minimum": 0,
           "maximum": 10000000
         },
+        "coverCacheKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
         "allowedActions": {
           "type": "array",
           "items": {

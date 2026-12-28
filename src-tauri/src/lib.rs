@@ -356,7 +356,8 @@ impl AppState {
             let b = b.is_some_and(&mut register);
             if n { self.netease = Some(Arc::new(multi_provider::netease::NeteaseService::new(self.registry.clone()).with_covers(self.cover.clone()))); }
             if b {
-                let service = Arc::new(multi_provider::bilibili::BilibiliService::new(self.registry.clone()).with_queue(self.queue.clone()));
+                let service = Arc::new(multi_provider::bilibili::BilibiliService::new(self.registry.clone())
+                    .with_queue(self.queue.clone()).with_covers(self.cover.clone()));
                 if let Some(cover) = &self.cover {
                     let service = service.clone();
                     cover.set_bilibili_lookup(move |bvid, speculative| {
@@ -437,7 +438,7 @@ impl AppState {
             self.catalog = Some(Arc::new(
                 CatalogService::new(business_provider.clone()).with_covers(self.cover.clone()),
             ));
-            let library = Arc::new(LibraryService::new(business_provider.clone()));
+            let library = Arc::new(LibraryService::new(business_provider.clone()).with_covers(self.cover.clone()));
             self.library = Some(library.clone());
             if let Some(persistence) = self.persistence.clone() {
                 self.organizer = Some(Arc::new(OrganizerService::new(library, persistence)));

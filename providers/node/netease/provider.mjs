@@ -145,6 +145,7 @@ function container(p,account) {
     ownerId:owner,
     title:str(p.name,512),
     description:str(p.description??'',4096),
+    coverUrl:imageUrl(p.coverImgUrl??p.picUrl),
     itemCount:int(p.trackCount??0,10000000),
     allowedActions:[],
     ...(isSystemPlaylist(p)?{system:true}:{}),

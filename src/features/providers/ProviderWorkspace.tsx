@@ -749,11 +749,10 @@ function ReadyWorkspace({
     }
   }
 
-  async function enqueueContainer(play = false) {
-    if ((id !== "netease" && id !== "bilibili") || !container || pending.current || !current()) return;
+  async function enqueueContainer(play = false, target = container) {
+    if ((id !== "netease" && id !== "bilibili") || !target || pending.current || !current()) return;
     const token = selection.current;
     const active = () => current() && token === selection.current;
-    const target = container;
     pending.current = true;
     setBusy(true);
     setNotice(id === "bilibili" ? "正在读取收藏夹各视频第一 P…" : "正在读取整张歌单…");
@@ -767,7 +766,7 @@ function ReadyWorkspace({
           (nextPage, size) => api.nativeProviderLibraryVideos(target.id, nextPage, size),
           (bvid, nextPage, size) => api.nativeProviderVideoParts(bvid, nextPage, size),
           active,
-          result && result.page === 1 ? (result as ProviderPage<ProviderVideo>) : null,
+          container?.id === target.id && result && result.page === 1 ? (result as ProviderPage<ProviderVideo>) : null,
         );
         if (collected.aborted || !active()) return;
         if (!collected.tracks.length) {
@@ -1369,7 +1368,7 @@ function ReadyWorkspace({
         onEnqueue={(tracks, play, next) => void enqueue(tracks, play, next)}
         onEnqueueLikes={play => void enqueueLikes(play)}
         onEnqueueAll={play => void enqueueAll(play)}
-        onEnqueueContainer={play => void enqueueContainer(play)}
+        onEnqueueContainer={(play, target) => void enqueueContainer(play, target)}
         onRunSelectedVideosBatch={play => void runSelectedVideosBatch(play)}
         onOpenVideo={(row, play, next) => void openVideo(row, play, next)}
         onWrite={(request, verify) => void write(request, verify)}

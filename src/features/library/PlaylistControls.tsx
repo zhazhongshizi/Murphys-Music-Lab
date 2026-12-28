@@ -42,7 +42,7 @@ export function PlaylistCreator({ name, change, submit, disabled }: {
   );
 }
 
-type Management = {
+export type Management = {
   label: string;
   run: () => void;
   disabled?: boolean;
@@ -50,7 +50,9 @@ type Management = {
   cancel?: () => void;
 };
 
-export function PlaylistActions({ title, open, openRef, action }: {
+export function PlaylistActions({ title, open, openRef, action, folder, current }: {
+  folder?: boolean;
+  current?: boolean;
   title: string;
   open: () => void;
   openRef?: Ref<HTMLButtonElement>;
@@ -69,7 +71,7 @@ export function PlaylistActions({ title, open, openRef, action }: {
   return (
     <>
       <button type="button" className="playlist-open" ref={openRef} onClick={open}
-        aria-label="打开歌单" aria-description={title} title={title} />
+        aria-label={folder ? "打开收藏夹" : "打开歌单"} aria-current={current} aria-description={title} title={title} />
       {action && (
         <div className="playlist-manage" onBlur={event => {
           if (expanded && !event.currentTarget.contains(event.relatedTarget)) close();

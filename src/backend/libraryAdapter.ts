@@ -78,12 +78,15 @@ function identifier(value: unknown, numeric = false): string {
 }
 
 function parsePlaylist(value: unknown, kind: PlaylistKind): PlaylistSummary {
-  const record = exactRecord(value, kind === "created" ? EDITABLE_PLAYLIST_KEYS : PLAYLIST_KEYS);
+  const keys = kind === "created" ? EDITABLE_PLAYLIST_KEYS : PLAYLIST_KEYS;
+  const hasCover = typeof value === "object" && value !== null && "coverCacheKey" in value;
+  const record = exactRecord(value, hasCover ? [...keys, "coverCacheKey"] : keys);
   const result: PlaylistSummary = {
     id: identifier(record.id),
     title: text(record.title),
     description: text(record.description, 512, true),
     songCount: unsigned(record.songCount),
+    ...(hasCover ? { coverCacheKey: identifier(record.coverCacheKey) } : {}),
   };
   return kind === "created" ? { ...result, editableId: identifier(record.editableId, true) } : result;
 }

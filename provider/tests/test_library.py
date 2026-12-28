@@ -74,6 +74,7 @@ def test_created_and_favorite_playlists_are_normalized_without_owner_secrets() -
                     "dirid": 88,
                     "title": "夜航",
                     "songnum": 12,
+                    "album_pic_url": "http://qpic.y.qq.com/music_cover/fixture/300",
                     "uin": "SENTINEL_PRIVATE_UIN",
                 }
             ],
@@ -88,7 +89,7 @@ def test_created_and_favorite_playlists_are_normalized_without_owner_secrets() -
                 "id": "991",
                 "title": "夜航",
                 "description": "",
-                "coverUrl": None,
+                "coverUrl": "https://qpic.y.qq.com/music_cover/fixture/300",
                 "songCount": 12,
                 "listenCount": 0,
                 "editableId": "88",

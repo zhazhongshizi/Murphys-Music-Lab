@@ -229,49 +229,8 @@
   margin-bottom: 14px;
 }
 
-.provider-container-grid,
 .provider-video-grid {
   margin-bottom: 14px;
-}
-
-.provider-container-card {
-  justify-content: space-between;
-}
-
-.provider-container-card__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.provider-container-card__meta {
-  min-width: 0;
-}
-
-.provider-container-card__meta h3 {
-  margin: 2px 0 6px;
-  font-size: 1.02rem;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-.provider-container-card__meta p {
-  margin: 0;
-  color: var(--paper-muted, #b8b3a6);
-  font-size: 0.78rem;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.provider-container-card__desc {
-  margin: 0;
-  color: var(--paper-muted, #b8b3a6);
-  font-size: 0.8rem;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .catalog-table.provider-tracks-table th:nth-child(1) {

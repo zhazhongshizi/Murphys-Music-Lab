@@ -1107,6 +1107,7 @@ mod tests {
                 title: title.to_owned(),
                 description: String::new(),
                 song_count: songs.len() as u64,
+                cover_cache_key: None,
             },
             songs,
         }

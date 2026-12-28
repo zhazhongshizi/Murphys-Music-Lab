@@ -3,6 +3,7 @@ import type { CatalogSong } from "./catalog";
 export type PlaylistKind = "created" | "favorite";
 
 export interface PlaylistSummary {
+  readonly coverCacheKey?: string;
   readonly id: string;
   readonly editableId?: string;
   readonly title: string;

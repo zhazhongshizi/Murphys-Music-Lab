@@ -542,6 +542,7 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return invalid();
   const hasSubscribed = "subscribed" in value;
   const hasSystem = "system" in value;
+  const hasCover = "coverCacheKey" in value;
   const record = exactRecord(value, [
     "providerId",
     "id",
@@ -554,6 +555,7 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
     "allowedActions",
     ...(hasSubscribed ? ["subscribed"] : []),
     ...(hasSystem ? ["system"] : []),
+    ...(hasCover ? ["coverCacheKey"] : []),
   ]);
   const providerId = parseOnlineProviderId(record.providerId);
   if (typeof record.id !== "string" || containerProvider(record.id) !== providerId) {
@@ -580,6 +582,7 @@ export function parseProviderContainer(value: unknown): ProviderContainer {
     allowedActions: uniqueEnumArray(record.allowedActions, WRITE_ACTIONS, 10),
     ...(hasSubscribed ? { subscribed: record.subscribed as boolean } : {}),
     ...(hasSystem ? { system: record.system as boolean } : {}),
+    ...(hasCover ? { coverCacheKey: charBoundedString(record.coverCacheKey, 1, 128) } : {}),
   };
 }
 

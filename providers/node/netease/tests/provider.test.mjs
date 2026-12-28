@@ -52,7 +52,7 @@ class Fake {
       recommend_songs:{data:{dailyDate:'2026-12-28',dailySongs:[track(41),track(42)]}},
       personalized:{result:[{id:501,name:'Rec List 1',copywriter:'Daily pick',picUrl:'https://p1.music.126.net/p501.jpg',trackCount:20,playCount:123456},{id:502,name:'Rec List 2',copywriter:'',picUrl:'https://p1.music.126.net/p502.jpg',trackCount:15,playCount:9876}]},
       personal_fm:{data:[track(600+this.fmSeq*2+1),track(600+this.fmSeq*2+2)]},
-      user_playlist:{more:false,playlist:[{...playlist(1),specialType:5},playlist(2,'2',true),{...playlist(3),specialType:0}]},
+      user_playlist:{more:false,playlist:[{...playlist(1),specialType:5},{...playlist(2,'2',true),coverImgUrl:'https://p1.music.126.net/list.jpg'},{...playlist(3),specialType:0}]},
       playlist_detail:{playlist:{...playlist(p.id??1,String(p.id)==='501'?'99':'1',false),specialType:String(p.id)==='1'?5:0,trackIds:[{id:1},{id:2},{id:3}]}},
       playlist_detail_dynamic:{subscribed:this.foreignSubscribed},
       likelist:{ids:[1,2,3]},
@@ -131,6 +131,7 @@ test('lyrics.get exposes wordTimed yrc when available and falls back to ytlrc/yr
 test('filtered container pagination and likes preserve ID identity/order and >53-bit precision',async()=>{
   const {p}=await ready();const page=await p.handle('library.containers',{kind:'favorite',page:1,pageSize:1});
   assert.deepEqual(page.items.map(p=>p.id),['2']);assert.equal(page.total,1);
+  assert.equal(page.items[0].coverUrl,'https://p1.music.126.net/list.jpg');
   assert.equal(parseUpstreamJson('{"id":9999999999999999999}').id,'9999999999999999999');
 });
 test('likes display matches the liked playlist across pages, refresh and reordered/missing song details; membership stays separate',async()=>{

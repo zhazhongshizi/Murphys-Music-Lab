@@ -67,7 +67,7 @@ function folder(v, account, created) {
   const owner = id(v.mid ?? v.upper?.mid);
   return { id: id(v.id), kind: 'favoriteFolder', ownership: created && owner === account ? 'created' : 'collected',
     ownerId: owner, title: str(v.title), description: description(v.intro ?? ''),
-    itemCount: int(v.media_count, 10000000), allowedActions: [] };
+    coverUrl: videoCover(v.cover ?? v.pic), itemCount: int(v.media_count, 10000000), allowedActions: [] };
 }
 function array(v) { if (!Array.isArray(v)) fail('upstream_schema_changed'); return v; }
 function paged(items, page, pageSize, total = items.length) {

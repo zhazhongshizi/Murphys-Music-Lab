@@ -165,12 +165,13 @@ test('all business results pass private strict schema, including part identities
 test('created and collected folders preserve bounded multiline descriptions without losing the page', async () => {
   for (const intro of ['first line\nsecond line', 'first line\r\nsecond line']) {
     const f = await restored({ hook: u => {
-      if (u.pathname.endsWith('/created/list-all')) return response({ list: [{ ...folder, intro }, { ...folder, id: 8, intro: 'single line' }] });
+      if (u.pathname.endsWith('/created/list-all')) return response({ list: [{ ...folder, intro, cover: '//i0.hdslb.com/bfs/list.jpg' }, { ...folder, id: 8, intro: 'single line' }] });
       if (u.pathname.endsWith('/collected/list')) return response({ list: [{ ...folder, intro, attr: 22, mid: 99 }, { ...folder, id: 8, intro: 'single line', attr: 22, mid: 99 }], has_more: false });
     } });
     for (const kind of ['created', 'favorite']) {
       const page = await f.provider.handle('library.containers', { kind, page: 1, pageSize: 20 });
       assert.equal(page.items.length, 2); assert.equal(page.items[0].description, intro);
+      if (kind === 'created') assert.equal(page.items[0].coverUrl, 'https://i0.hdslb.com/bfs/list.jpg');
       const valid = ajv.compile({ $ref: `${schema.$id}#/$defs/${constants.methods['library.containers'].result}` });
       assert.ok(valid(page), JSON.stringify(valid.errors));
     }

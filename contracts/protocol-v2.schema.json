@@ -848,6 +848,12 @@
           "minimum": 0,
           "maximum": 10000000
         },
+        "coverUrl": {
+          "anyOf": [
+            { "type": "string", "minLength": 1, "maxLength": 4096 },
+            { "type": "null" }
+          ]
+        },
         "allowedActions": {
           "type": "array",
           "items": {

@@ -1,4 +1,5 @@
-import { PlaylistActions, PlaylistCreator } from "../library/PlaylistControls";
+import { PlaylistCreator } from "../library/PlaylistControls";
+import { PlaylistTurntable } from "../library/PlaylistTurntable";
 import type { ReactNode, RefObject } from "react";
 import type { CatalogEntity } from "../../contracts/catalogBrowse";
 import type {
@@ -194,7 +195,7 @@ export interface ProviderNormalViewProps {
   readonly onEnqueue: (tracks: readonly ProviderTrack[], play: boolean, next?: boolean) => void;
   readonly onEnqueueLikes: (play: boolean) => void;
   readonly onEnqueueAll: (play: boolean) => void;
-  readonly onEnqueueContainer: (play: boolean) => void;
+  readonly onEnqueueContainer: (play: boolean, target?: ProviderContainer) => void;
   readonly onRunSelectedVideosBatch: (play: boolean) => void;
   readonly onOpenVideo: (row: ProviderVideo, play: boolean, next?: boolean) => void;
   readonly onWrite: (request: ProviderWriteRequest, verify?: boolean) => void;
@@ -305,6 +306,41 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
   const isSearchTab = ["songs", "artists", "albums", "playlists", "videos"].includes(tab);
   const canCreatePlaylist = id === "netease" && !container && !video && tab === "created" && caps.writeActions.includes("playlist.create");
   const canDeletePlaylist = id === "netease" && caps.writeActions.includes("playlist.delete");
+  const shelf = !container && !video && (tab === "created" || tab === "favorite");
+  const refresh = <button type="button" className="text-button" disabled={busy} onClick={onRefreshList}>刷新</button>;
+  const linkForm = id === "bilibili" && !video && (
+    <form
+      className="provider-search-form provider-search-form--link"
+      onSubmit={e => {
+        e.preventDefault();
+        onResolveLinkInput();
+      }}
+    >
+      <label className="catalog-search">
+        <Icon name="search" size={18} />
+        <span className="sr-only">BV/AV 或视频链接</span>
+        <input
+          aria-label="BV/AV 或视频链接"
+          value={linkInput}
+          placeholder="粘贴 BV / AV 号、bilibili.com 或 b23.tv 链接直达分 P…"
+          onChange={e => onLinkInputChange(e.target.value)}
+          maxLength={4096}
+        />
+      </label>
+      <button className="text-button text-button--primary" type="submit" disabled={!linkInput.trim()}>
+        读取视频分 P
+      </button>
+    </form>
+  );
+  const navigation = (
+    <nav className={shelf ? "record-tabs" : "catalog-type-tabs provider-tabs"} aria-label="此来源功能">
+      {tabs.map(t => (
+        <button key={t} type="button" aria-pressed={t === tab} onClick={() => onNavigate(t)}>
+          {tabLabels[t]}{shelf && t === tab && result?.total != null && <span aria-hidden="true"> · {result.total}</span>}
+        </button>
+      ))}
+    </nav>
+  );
   const containerOwnershipText = container
     ? container.ownership === "created"
       ? "自建"
@@ -348,7 +384,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                     : `${SOURCE_LABELS[id]} · ${status.account.displayName}`}
             </h1>
             {sourceNavigation}
-            <p>
+            {!shelf && <p>
               {video
                 ? `${SOURCE_LABELS[id]} · ${status.account.displayName} · UP：${video.uploader} · ${parts?.total ?? "未知"} 个分 P · 无歌词为正常状态`
                 : container
@@ -356,7 +392,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                   : likesOnly
                     ? `随当前${SOURCE_LABELS[id]}账号同步 · ${status.account.displayName}`
                     : "此来源搜索与个人曲库"}
-            </p>
+            </p>}
           </div>
           <div className="playlist-detail__actions">
             {video && (
@@ -447,6 +483,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                 <Icon name="back" size={16} />{video ? "返回视频列表" : id === "bilibili" ? "返回收藏夹列表" : "返回歌单列表"}
               </button>
             )}
+            {shelf && refresh}
             {!likesOnly && !container && !video && (
               <button className="text-button" type="button" onClick={onAccount}>
                 管理此来源账号
@@ -457,13 +494,14 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
         </header>
 
         {!likesOnly && !container && !video && (
-          <nav className="catalog-type-tabs provider-tabs" aria-label="此来源功能">
-            {tabs.map(t => (
-              <button key={t} type="button" aria-pressed={t === tab} onClick={() => onNavigate(t)}>
-                {tabLabels[t]}
-              </button>
-            ))}
-          </nav>
+          shelf ? (
+            <div className="playlist-heading provider-index-nav">
+              {navigation}
+              {canCreatePlaylist && <PlaylistCreator name={newPlaylistName} change={onNewPlaylistNameChange}
+                disabled={busy || Boolean(lastWrite)} submit={onCreatePlaylist} />}
+              {linkForm}
+            </div>
+          ) : navigation
         )}
 
         {likesOnly && !tabs.includes("likes") && <p role="status">此来源暂不支持读取喜欢的歌曲。</p>}
@@ -498,7 +536,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
           </label>
         )}
 
-        {!container && (isSearchTab || (id === "bilibili" && !video)) && (
+        {!container && !shelf && (isSearchTab || (id === "bilibili" && !video)) && (
           <div className="provider-search-stack">
             {isSearchTab && (
               <form
@@ -535,30 +573,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
               </form>
             )}
 
-            {id === "bilibili" && !video && (
-              <form
-                className="provider-search-form provider-search-form--link"
-                onSubmit={e => {
-                  e.preventDefault();
-                  onResolveLinkInput();
-                }}
-              >
-                <label className="catalog-search">
-                  <Icon name="search" size={18} />
-                  <span className="sr-only">BV/AV 或视频链接</span>
-                  <input
-                    aria-label="BV/AV 或视频链接"
-                    value={linkInput}
-                    placeholder="粘贴 BV / AV 号、bilibili.com 或 b23.tv 链接直达分 P…"
-                    onChange={e => onLinkInputChange(e.target.value)}
-                    maxLength={4096}
-                  />
-                </label>
-                <button className="text-button text-button--primary" type="submit" disabled={!linkInput.trim()}>
-                  读取视频分 P
-                </button>
-              </form>
-            )}
+            {linkForm}
             {!video && isSearchTab && (
               <SearchHistoryList
                 entries={searchHistoryEntries.filter(entry => tabs.includes(entry.type))}
@@ -652,27 +667,12 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                 只读核对结果
               </button>
             )}
-            <button
-              className="text-button"
-              type="button"
-              disabled={busy}
-              onClick={onRefreshList}
-            >
-              刷新
-            </button>
+            {!shelf && refresh}
           </div>
           <p className={notice ? "playlist-songs__notice" : "sr-only"} role="status" aria-live="polite">
             {notice}
           </p>
         </div>
-
-        {canCreatePlaylist && (
-          <div className="playlist-heading">
-            <h2>我创建的{result?.total != null ? ` · ${result.total}` : ""}</h2>
-            <PlaylistCreator name={newPlaylistName} change={onNewPlaylistNameChange}
-              disabled={busy || Boolean(lastWrite)} submit={onCreatePlaylist} />
-          </div>
-        )}
 
         {isRowsLoading ? (
           <div className="catalog-empty" role="status">
@@ -760,45 +760,20 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
             ))}
           </ul>
         ) : containerRows.length > 0 && !visibleTrackRows.length ? (
-          <div className="playlist-grid provider-container-grid">
-            {containerRows.map(row => {
-              const showDelete = canDeletePlaylist && tab === "created" && row.ownership === "created" && row.owner.id === status.account.id && row.system !== true;
-              const isArmed = armedDeleteId === row.id;
-              return (
-                <article className="playlist-card provider-container-card" key={row.id}>
-                  <div className="provider-container-card__top">
-                    <AlbumArtwork
-                      compact
-                      track={getArtworkTrack({
-                        id: row.id,
-                        title: row.title,
-                        artist: row.owner.id,
-                      })}
-                    />
-                    <span className="section-label">
-                      {row.system ? "SYSTEM" : row.ownership === "created" ? "CREATED" : row.ownership === "collected" ? "FAVORITE" : "PLAYLIST"}
-                    </span>
-                  </div>
-                  <div className="provider-container-card__meta">
-                    <h3>{row.title}</h3>
-                    <p>
-                      {row.itemCount} 项 · {row.system ? "系统歌单" : row.ownership === "created" ? "自建" : row.subscribed === false ? "未收藏" : "收藏"} · {row.id}
-                    </p>
-                  </div>
-                  {row.description ? <p className="provider-container-card__desc">{row.description}</p> : null}
-                  {row.kind === "favoriteFolder" ? (
-                    <button className="text-button text-button--primary" type="button" onClick={() => onOpenContainer(row)}>打开收藏夹</button>
-                  ) : (
-                    <PlaylistActions title={row.title} open={() => onOpenContainer(row)}
-                      action={showDelete ? {
-                        label: "删除歌单", run: () => onDeletePlaylist(row),
-                        disabled: busy || Boolean(lastWrite), confirming: isArmed, cancel: onCancelDelete,
-                      } : undefined} />
-                  )}
-                </article>
-              );
-            })}
-          </div>
+          <PlaylistTurntable key={`${id}:${status.account.id}:${tab}:${page}`} busy={busy || isRowsLoading}
+            items={containerRows.map(row => {
+              const showDelete = canDeletePlaylist && tab === "created" && row.ownership === "created" &&
+                row.owner.id === status.account.id && row.system !== true;
+              return {
+                ...row, folder: row.kind === "favoriteFolder", count: row.itemCount,
+                open: () => onOpenContainer(row),
+                play: () => onEnqueueContainer(true, row),
+                action: showDelete ? {
+                  label: "删除歌单", run: () => onDeletePlaylist(row),
+                  disabled: busy || Boolean(lastWrite), confirming: armedDeleteId === row.id, cancel: onCancelDelete,
+                } : undefined,
+              };
+            })} />
         ) : videoRows.length > 0 && !visibleTrackRows.length ? (
           <div className="catalog-table-wrap playlist-detail__table">
             <table className={`catalog-table playlist-songs__table provider-tracks-table${canRemoveFromContainer ? " playlist-songs__table--editable" : ""}`}>

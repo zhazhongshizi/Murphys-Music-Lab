@@ -22,9 +22,14 @@ pub struct BilibiliService {
     pub registry: Arc<ProviderRegistry>,
     queue: Option<Arc<crate::queue::QueueService>>,
     covers: Mutex<LinkedHashMap<String, (u64, String)>>,
+    folder_covers: Option<Arc<crate::cover::CoverService>>,
 }
 impl BilibiliService {
-    pub fn new(registry: Arc<ProviderRegistry>) -> Self { Self { registry, queue: None, covers: Mutex::new(LinkedHashMap::new()) } }
+    pub fn new(registry: Arc<ProviderRegistry>) -> Self { Self { registry, queue: None, folder_covers: None, covers: Mutex::new(LinkedHashMap::new()) } }
+    pub fn with_covers(mut self, covers: Option<Arc<crate::cover::CoverService>>) -> Self {
+        self.folder_covers = covers;
+        self
+    }
     pub fn with_queue(mut self, queue: Option<Arc<crate::queue::QueueService>>) -> Self {
         self.queue = queue;
         self
@@ -98,10 +103,10 @@ impl BilibiliService {
         }
         let v = response["result"].take();
         self.remember_covers(generation, &v);
-        if method == "library.container" { return public_container(&v); }
+        if method == "library.container" { return public_container(&v, self.folder_covers.as_deref()); }
         if method == "video.resolve" { return public_video(&v); }
         let items: Result<Vec<_>, _> = v["items"].as_array().ok_or(Error::Schema)?.iter().map(|x| match method {
-            "video.parts" => public_track(x), "library.containers" => public_container(x), _ => public_video(x),
+            "video.parts" => public_track(x), "library.containers" => public_container(x, self.folder_covers.as_deref()), _ => public_video(x),
         }).collect();
         let items = items?;
         if method == "video.parts" && v["total"] == 1 && v["page"] == 1 && v["hasMore"] == false {
@@ -145,10 +150,14 @@ pub fn queue_track_from_provider_track(v: &Value) -> Result<crate::queue::QueueT
     crate::queue::validate_items(std::slice::from_ref(&track)).map_err(|_| Error::Schema)?;
     Ok(track)
 }
-fn public_container(v: &Value) -> Result<Value, Error> {
+fn public_container(v: &Value, covers: Option<&crate::cover::CoverService>) -> Result<Value, Error> {
     let id = format!("bilibili:favorite:{}", v["id"].as_str().ok_or(Error::Schema)?);
     if identity::container_provider(&id) != Ok(ProviderId::Bilibili) { return Err(Error::Schema); }
-    Ok(json!({"providerId":"bilibili","id":id,"kind":"favoriteFolder","ownership":v["ownership"],"owner":{"providerId":"bilibili","id":v["ownerId"]},"title":v["title"],"description":v["description"],"itemCount":v["itemCount"],"allowedActions":v["allowedActions"]}))
+    let mut out = json!({"providerId":"bilibili","id":id,"kind":"favoriteFolder","ownership":v["ownership"],"owner":{"providerId":"bilibili","id":v["ownerId"]},"title":v["title"],"description":v["description"],"itemCount":v["itemCount"],"allowedActions":v["allowedActions"]});
+    if let Some(key) = v["coverUrl"].as_str().and_then(|url| covers?.register_folder(url)) {
+        out["coverCacheKey"] = Value::String(key);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

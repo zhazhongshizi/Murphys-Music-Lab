@@ -3,7 +3,7 @@
   "baselineCommit": "07f53de64f1150508f1ee270dd3d03311b9c2437",
   "scope": "Stage G Node runtime/providers (all npm runtime dependencies), changed Rust dependencies/features since baseline, frontend runtime closure (no new frontend dependency), and QQ Python runtime closure. Existing other Rust/OS/framework components remain governed by THIRD_PARTY_NOTICES.md and upstream terms; this is not a claim of a complete pre-existing Rust SBOM.",
   "inputs": {
-    "package.json": "7a6627b42dc0923f7d398acab1f9db42742668ebd4fc966d0a91acefd9b4869f",
+    "package.json": "33613c2ba07f7525f5204d4961119a630a73459e4fb0817df12cfd689b69bf4c",
     "pnpm-lock.yaml": "6caa82e14092f401d012a60f4dd2fe45fdcabd659b948e91d0404e8f207290c8",
     "provider/pyproject.toml": "938fd4e57dfdb55e9e63a06c487205226226e7f5e09a3351dfc72357ad06cfa2",
     "provider/requirements.lock": "7bbd4ed7d15c595161755bd187c4affa4597f2749699182e73e5e453368a07d4",
@@ -18,8 +18,8 @@
     "scripts/provider-notices-baseline/package.json": "8b51cb0fd43e51d53206d0e7d87e4f131d47d57d291adc9c6adaaf40c9e1f253",
     "scripts/provider-notices-baseline/src-tauri/Cargo.toml": "0540dc4aa407744569e344160d8c60c04cd95ac3c00a5579f40837c5533315e5",
     "scripts/provider-notices-upstream/webview2-com-0.38.2/LICENSE": "0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73",
-    "src-tauri/Cargo.lock": "38cceacfd58bec86051ffa362234d94301c1d2eb878abe75d6c0deef9787e749",
-    "src-tauri/Cargo.toml": "a68fda329d3d01eb151d7735b558907eff0ae3cce3da81383d1a42d7aafababe",
+    "src-tauri/Cargo.lock": "0e60a3b1fcecf53c087bfe7d39a897bdf93eaadc5e7a9b0fe3902c9f1f905d76",
+    "src-tauri/Cargo.toml": "8ec32e5b19bf905b5fbf011413af3f81dafad155dc807c949215c206c5a71296",
     "vendor/rhine/LICENSE": "9129c293e2a6f989d6e648fffc551a3ec914419295e67942b991f7f0f4576163",
     "vendor/rhine/README.md": "e918dff677ea921d812fe54e11bd7f9274c2f52f2e0be4998f8133b523846c55"
   },
