@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { publishGameModeEnabled } from "../features/player/gameModeState";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -180,7 +181,18 @@ describe("应用外壳键盘与状态契约", () => {
     await user.click(within(playerBar).getByRole("button", { name: "打开播放队列" }));
     dialog = screen.getByRole("dialog", { name: "播放队列" });
     expect(within(dialog).getByText("5 首 · 本地队列")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "纸月光 曲目来源" })).toHaveAttribute("aria-current", "true");
+    const current = within(dialog).getByRole("button", { name: "纸月光 曲目来源：QQ 音乐" });
+    expect(current).toHaveAttribute("aria-current", "true");
+    const bars = current.querySelector(".playing-bars");
+    expect(bars).toHaveAttribute("data-animated", "true");
+    try {
+      act(() => publishGameModeEnabled(true));
+      expect(bars).toHaveAttribute("data-animated", "false");
+    } finally {
+      act(() => publishGameModeEnabled(false));
+    }
+    act(() => playerActions.toggle());
+    expect(bars).toHaveAttribute("data-animated", "false");
   }, 10_000);
 
   it("让音量轨道与真实音量和静音状态同步", async () => {

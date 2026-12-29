@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { hasPlaybackTransport, invokePlayback, isRemotePlayback } from "../../backend/playbackTransport";
+import { useAppearanceContext } from "../appearance/AppearanceContext";
+import { APPEARANCE_MODE_LABELS } from "../appearance/appearanceModes";
 import { MAX_GAME_MODE_LIMIT, MIN_GAME_MODE_LIMIT, readMediaCacheStatus, validGameModeLimit, type CacheStatus } from "./gameModeState";
 import "./update-settings.css";
 
@@ -44,6 +46,7 @@ export default function GameModeSettings({ presentation = "normal" }: { presenta
 }
 
 function GameModeDialog({ title, close }: { title: string; close: () => void }) {
+  const colorMode = useAppearanceContext()?.committed.mode;
   const dialog = useRef<HTMLDialogElement>(null);
   const [status, setStatus] = useState<CacheStatus | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
@@ -112,7 +115,14 @@ function GameModeDialog({ title, close }: { title: string; close: () => void }) 
           onChange={event => void saveGameMode(event.target.checked, status.gameModeLimitKbPerSec)} />
         启用游戏模式
       </label>
-      <p>开启后，在线音频、封面和预加载共用此上限，歌词与背景动效也会降低开销。调整在分段播放中生效，正在直连的 QQ 歌曲需重新点播。</p>
+      {colorMode && (
+        <p aria-live="polite">
+          <strong>{APPEARANCE_MODE_LABELS[colorMode]}配色</strong>
+          {colorMode === "fixed" ? " · 切歌保持固定" : " · 随封面变化"}
+          {status.gameModeEnabled ? "。游戏模式已暂停背景和歌词动效。" : "。开启后暂停背景和歌词动效。"}
+        </p>
+      )}
+      <p>开启后，在线音频、封面和预加载共用此上限。调整在分段播放中生效，正在直连的 QQ 歌曲需重新点播。</p>
       <form onSubmit={event => {
         event.preventDefault();
         if (!busy && canSave) void saveGameMode(status.gameModeEnabled, limit, true);

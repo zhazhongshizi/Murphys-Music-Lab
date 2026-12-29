@@ -15,10 +15,18 @@ import { activeLyricIndexAt, formatLyricSourceLabel, pastLyricCountAt } from "..
 import { NeedleScale } from "../stage/NeedleScale";
 import { ScrollingLyrics } from "../stage/ScrollingLyrics";
 import type { ColorLabSampleAlbum } from "./colorLabSamples";
+import type { ColorLabPreviewSignalMode } from "./ColorLabInspector";
 import { MaterialLayer } from "./MaterialLayer";
 import type { ResolvedAppearance } from "./resolveAppearance";
 import { SampleAlbumSleeve } from "./SampleAlbumSleeve";
-import type { AppearancePreset, AppearanceV1, MaterialId, Stroke } from "./types";
+import type {
+  AppearancePreset,
+  AppearanceV1,
+  MaterialDynamicPalette,
+  MaterialId,
+  MaterialMotionMode,
+  Stroke,
+} from "./types";
 
 export type ColorLabScene = "stage" | "immersive" | "rhine";
 
@@ -26,39 +34,65 @@ interface MaterialSnapshot {
   readonly id: MaterialId;
   readonly tone: CoverTone;
   readonly opacity: number;
+  readonly dynamicOpacity: number;
+  readonly motion: MaterialMotionMode;
+  readonly speed: number;
+  readonly energy: number;
+  readonly palette: MaterialDynamicPalette;
 }
 
 const CrossfadeMaterialLayer = memo(function CrossfadeMaterialLayer({
   materialId,
   opacity,
+  dynamicOpacity,
   tone,
   scene,
+  motion,
+  speed,
+  energy,
+  palette,
+  active,
+  playing,
+  allowSimulatedBeat,
   reducedMotion,
 }: {
   readonly materialId: MaterialId | null;
   readonly opacity: number;
+  readonly dynamicOpacity: number;
   readonly tone: CoverTone;
   readonly scene: "stage" | "immersive" | "rhine";
+  readonly motion: MaterialMotionMode;
+  readonly speed: number;
+  readonly energy: number;
+  readonly palette: MaterialDynamicPalette;
+  readonly active: boolean;
+  readonly playing: boolean;
+  readonly allowSimulatedBeat: boolean;
   readonly reducedMotion: boolean;
 }) {
-  const active: MaterialSnapshot | null =
-    materialId && opacity > 0 ? { id: materialId, tone, opacity } : null;
-  const activeKey = active ? `${active.id}:${active.tone}` : "none";
+  const visibleOpacity = motion === "static" ? opacity : dynamicOpacity;
+  const activeSnapshot: MaterialSnapshot | null =
+    materialId && visibleOpacity > 0
+      ? { id: materialId, tone, opacity, dynamicOpacity, motion, speed, energy, palette }
+      : null;
+  const activeKey = activeSnapshot
+    ? `${activeSnapshot.id}:${activeSnapshot.tone}:${activeSnapshot.motion === "static" ? "static" : "dynamic"}`
+    : "none";
 
   const prevRef = useRef<{ key: string; snapshot: MaterialSnapshot | null }>({
     key: activeKey,
-    snapshot: active,
+    snapshot: activeSnapshot,
   });
   const [exiting, setExiting] = useState<MaterialSnapshot | null>(null);
 
   useEffect(() => {
     const prev = prevRef.current;
     if (prev.key === activeKey) {
-      prevRef.current = { key: activeKey, snapshot: active };
+      prevRef.current = { key: activeKey, snapshot: activeSnapshot };
       return undefined;
     }
     const outgoing = prev.snapshot;
-    prevRef.current = { key: activeKey, snapshot: active };
+    prevRef.current = { key: activeKey, snapshot: activeSnapshot };
     if (reducedMotion || !outgoing) {
       setExiting(null);
       return undefined;
@@ -66,7 +100,7 @@ const CrossfadeMaterialLayer = memo(function CrossfadeMaterialLayer({
     setExiting(outgoing);
     const timer = window.setTimeout(() => setExiting(null), 280);
     return () => window.clearTimeout(timer);
-  }, [activeKey, active?.opacity, reducedMotion]);
+  }, [activeKey, activeSnapshot?.opacity, activeSnapshot?.dynamicOpacity, reducedMotion]);
 
   return (
     <div className="color-lab-material-host" aria-hidden="true">
@@ -75,12 +109,17 @@ const CrossfadeMaterialLayer = memo(function CrossfadeMaterialLayer({
           <MaterialLayer
             materialId={exiting.id}
             opacity={exiting.opacity}
+            dynamicOpacity={exiting.dynamicOpacity}
             tone={exiting.tone}
             scene={scene}
+            motion="static"
+            active={false}
+            playing={false}
+            allowSimulatedBeat={false}
           />
         </div>
       ) : null}
-      {active ? (
+      {activeSnapshot ? (
         <div
           key={activeKey}
           className={
@@ -90,10 +129,18 @@ const CrossfadeMaterialLayer = memo(function CrossfadeMaterialLayer({
           }
         >
           <MaterialLayer
-            materialId={active.id}
-            opacity={active.opacity}
-            tone={active.tone}
+            materialId={activeSnapshot.id}
+            opacity={activeSnapshot.opacity}
+            dynamicOpacity={activeSnapshot.dynamicOpacity}
+            tone={activeSnapshot.tone}
             scene={scene}
+            motion={activeSnapshot.motion}
+            speed={activeSnapshot.speed}
+            energy={activeSnapshot.energy}
+            palette={activeSnapshot.palette}
+            active={active}
+            playing={playing}
+            allowSimulatedBeat={allowSimulatedBeat}
           />
         </div>
       ) : null}
@@ -293,6 +340,9 @@ export interface ColorLabPreviewStageProps {
   readonly onToggleSampleOverride: () => void;
   readonly isPlaying: boolean;
   readonly nativeMode: boolean;
+  readonly closing?: boolean;
+  readonly useSimulatedBeat?: boolean;
+  readonly previewSignalMode?: ColorLabPreviewSignalMode;
   readonly windowRenderable: boolean;
   readonly windowFocused: boolean;
   readonly glowIntensity: GlowIntensityLevel;
@@ -329,6 +379,9 @@ export function ColorLabPreviewStage({
   onToggleSampleOverride,
   isPlaying,
   nativeMode,
+  closing = false,
+  useSimulatedBeat = false,
+  previewSignalMode = "none",
   windowRenderable,
   windowFocused,
   glowIntensity,
@@ -377,6 +430,39 @@ export function ColorLabPreviewStage({
     !gameModeActive &&
     !reducedMotion &&
     (glowIntensity === "standard" || glowIntensity === "enhanced");
+
+  const previewMaterialActive =
+    windowRenderable && !closing && !gameModeActive && !reducedMotion;
+  const previewMaterialPlaying =
+    resolved.effectiveMaterialMotion === "flow"
+      ? true
+      : resolved.effectiveMaterialMotion === "reactive"
+        ? useSimulatedBeat || isPlaying
+        : false;
+
+  const previewBeatBadge = (() => {
+    if (!resolved.materialId || resolved.materialMotion === "static") return null;
+    if (gameModeActive || reducedMotion) {
+      return {
+        kind: "paused-policy" as const,
+        text: reducedMotion ? "减少动态 · 材质已暂停" : "游戏模式 · 材质已暂停",
+      };
+    }
+    if (resolved.effectiveMaterialMotion !== "reactive") return null;
+    if (previewSignalMode === "simulated") {
+      return { kind: "simulated" as const, text: "模拟节拍预览 · 86 BPM" };
+    }
+    if (previewSignalMode === "live") {
+      return { kind: "live" as const, text: "实时频谱驱动" };
+    }
+    if (previewSignalMode === "starting") {
+      return { kind: "starting" as const, text: "连接本机频谱…" };
+    }
+    if (previewSignalMode === "degraded") {
+      return { kind: "degraded" as const, text: "频谱不可用 · 自然流动降级" };
+    }
+    return null;
+  })();
 
   const statusBanner = comparingOriginal
     ? { kind: "compare" as const, text: "对比原效果 · 已保存主题" }
@@ -563,6 +649,16 @@ export function ColorLabPreviewStage({
           </div>
         ) : null}
 
+        {previewBeatBadge && !statusBanner ? (
+          <div
+            className={`color-lab-signal-badge color-lab-signal-badge--${previewBeatBadge.kind}`}
+            data-preview-signal={previewBeatBadge.kind}
+          >
+            <i aria-hidden="true" />
+            <span>{previewBeatBadge.text}</span>
+          </div>
+        ) : null}
+
         {scene === "stage" ? (
           <div
             className="color-lab-scene color-lab-scene--stage"
@@ -586,10 +682,19 @@ export function ColorLabPreviewStage({
               />
             </div>
             <CrossfadeMaterialLayer
+              key="stage"
               materialId={resolved.materialId}
               opacity={resolved.materialOpacityStage}
+              dynamicOpacity={resolved.dynamicMaterialOpacityStage}
               tone={resolved.materialTone}
               scene="stage"
+              motion={resolved.effectiveMaterialMotion}
+              speed={resolved.materialSpeed}
+              energy={resolved.materialEnergy}
+              palette={resolved.materialPaletteStage}
+              active={previewMaterialActive}
+              playing={previewMaterialPlaying}
+              allowSimulatedBeat={useSimulatedBeat}
               reducedMotion={reducedMotion}
             />
 
@@ -700,10 +805,19 @@ export function ColorLabPreviewStage({
               />
             </div>
             <CrossfadeMaterialLayer
+              key="immersive"
               materialId={resolved.materialId}
               opacity={resolved.materialOpacityImmersive}
+              dynamicOpacity={resolved.dynamicMaterialOpacityImmersive}
               tone={resolved.immersiveResolvedTone}
               scene="immersive"
+              motion={resolved.effectiveMaterialMotion}
+              speed={resolved.materialSpeed}
+              energy={resolved.materialEnergy}
+              palette={resolved.materialPaletteImmersive}
+              active={previewMaterialActive}
+              playing={previewMaterialPlaying}
+              allowSimulatedBeat={useSimulatedBeat}
               reducedMotion={reducedMotion}
             />
 
@@ -794,10 +908,19 @@ export function ColorLabPreviewStage({
             style={resolved.rhineStyle}
           >
             <CrossfadeMaterialLayer
+              key="rhine"
               materialId={resolved.materialId}
               opacity={resolved.materialOpacityRhine}
+              dynamicOpacity={resolved.dynamicMaterialOpacityRhine}
               tone="light"
               scene="rhine"
+              motion={resolved.effectiveMaterialMotion}
+              speed={resolved.materialSpeed}
+              energy={resolved.materialEnergy}
+              palette={resolved.materialPaletteRhine}
+              active={previewMaterialActive}
+              playing={previewMaterialPlaying}
+              allowSimulatedBeat={useSimulatedBeat}
               reducedMotion={reducedMotion}
             />
 

@@ -96,7 +96,7 @@ it("uses real playlist covers, opens its tracks and restores the selected playli
  await screen.findByRole("button",{name:"选择歌单 歌单 1"});fireEvent.click(button("下一页"));
  fireEvent.click(await screen.findByRole("button",{name:"选择歌单 歌单 2"}));
  expect(scene.mock.lastCall?.[0].entries[0]).toMatchObject({kind:"playlist",coverCacheKey:"pl_2"});
- fireEvent.click(button("查看歌单 ↗"));fireEvent.click(button("详情播放"));expect(props.onDeck).toHaveBeenCalledOnce();
+ fireEvent.click(button("查看歌单"));fireEvent.click(button("详情播放"));expect(props.onDeck).toHaveBeenCalledOnce();
  fireEvent.click(button("返回上一页"));expect(screen.getByRole("dialog")).toBeInTheDocument();expect(button("下一页")).toBeDisabled();expect(mocks.lists).toHaveBeenCalledTimes(2);
 });
 

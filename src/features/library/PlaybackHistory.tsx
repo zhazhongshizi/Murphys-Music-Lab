@@ -69,7 +69,19 @@ export default function PlaybackHistory() {
       : entries === null ? <div className="catalog-empty" role="status"><p>正在读取本地历史…</p></div>
       : visible.length === 0 ? <div className="catalog-empty"><p>{normalized ? "没有找到匹配的历史歌曲" : "还没有播放记录"}</p><span>{normalized ? "试试其他歌曲名或歌手。" : "播放歌曲后会自动记录，无需登录即可查看。"}</span></div>
       : <><div className="catalog-table-wrap"><table className="catalog-table"><thead><tr><th scope="col">歌曲</th><th scope="col">歌手</th><th scope="col">最近播放</th><th scope="col">操作</th></tr></thead>
-        <tbody>{visible.map((entry) => <tr key={entry.id}><td>{entry.title}<SourceBadge track={entry} /></td><td><SongArtistLinks track={entry} /></td><td><time dateTime={new Date(entry.playedAtUnixMs).toISOString()}>{dateFormat.format(entry.playedAtUnixMs)}</time></td><td><TrackRowActions title={entry.title} disabled={busy} onPlay={() => void play(entry)} /></td></tr>)}</tbody>
+        <tbody>{visible.map((entry) => (
+          <tr key={entry.id}>
+            <td>
+              <div className="playback-history__title">
+                <span>{entry.title}</span>
+                <SourceBadge track={entry} icon />
+              </div>
+            </td>
+            <td><SongArtistLinks track={entry} /></td>
+            <td><time dateTime={new Date(entry.playedAtUnixMs).toISOString()}>{dateFormat.format(entry.playedAtUnixMs)}</time></td>
+            <td><TrackRowActions title={entry.title} disabled={busy} onPlay={() => void play(entry)} /></td>
+          </tr>
+        ))}</tbody>
       </table></div><nav className="playback-history__pages" aria-label="历史分页"><button type="button" className="text-button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>上一页</button><span>{currentPage + 1} / {pages} · {filtered.length} 首</span><button type="button" className="text-button" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一页</button></nav></>}
   </section>;
 }

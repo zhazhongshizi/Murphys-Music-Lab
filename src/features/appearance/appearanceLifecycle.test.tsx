@@ -96,10 +96,15 @@ describe("A3 智能取色竞态、350ms 待定、快切取消与同封面稳定"
       const smartPrefs = { ...DEFAULT_APPEARANCE_PREFERENCES, mode: "smart" as const };
       let latestResolved!: ReturnType<typeof resolveAppearance>;
 
-      function Probe({ track, enabled }: { track: ReturnType<typeof makeTrack> | null; enabled: boolean }) {
+      function Probe({ track, enabled, gameModeActive = false }: {
+        track: ReturnType<typeof makeTrack> | null;
+        enabled: boolean;
+        gameModeActive?: boolean;
+      }) {
         const { palette, analysisState } = useCoverPalette(track, "standard", {
           enabled,
           trackPending: true,
+          gameModeActive,
         });
         latestResolved = resolveAppearance({
           preferences: smartPrefs,
@@ -112,7 +117,7 @@ describe("A3 智能取色竞态、350ms 待定、快切取消与同封面稳定"
           glowIntensity: "standard",
           lyricMotionEnabled: true,
           stageWordSweepEnabled: true,
-          gameModeActive: false,
+          gameModeActive,
           reducedMotion: false,
           forcedColors: false,
         });
@@ -147,6 +152,16 @@ describe("A3 智能取色竞态、350ms 待定、快切取消与同封面稳定"
       expect(latestResolved.paletteSource).toBe("smart-holding");
       expect(latestResolved.resolvedStops).toBe(latestResolved.resolvedPreset?.stops);
       expect(latestResolved.canPinMatch).toBe(false);
+
+      // A bandwidth-limited cover can take longer than the neutral placeholder delay.
+      const waiting = makeTrack("t-b", "cover-b");
+      const attempts = acquireCoverObjectUrlMock.mock.calls.length;
+      view.rerender(<Probe track={waiting} enabled gameModeActive />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(latestResolved.paletteSource).toBe("smart-holding");
+      expect(latestResolved.resolvedPreset?.id).toBe(presetA);
+      view.rerender(<Probe track={waiting} enabled />);
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledTimes(attempts);
 
       await act(async () => {
         await vi.advanceTimersByTimeAsync(SMART_COVER_PENDING_GRACE_MS + 10);
@@ -196,7 +211,8 @@ describe("A3 智能取色竞态、350ms 待定、快切取消与同封面稳定"
       expect(latestResolved.canPinMatch).toBe(false);
 
       // 5. Switch to track with failed cover load -> fallback (never keeps previous identity)
-      view.rerender(<Probe track={makeTrack("t-err", "cover-err", "#789575")} enabled />);
+      const failed = makeTrack("t-err", "cover-err", "#789575");
+      view.rerender(<Probe track={failed} enabled gameModeActive />);
       await act(async () => {
         await Promise.resolve();
       });
@@ -208,6 +224,12 @@ describe("A3 智能取色竞态、350ms 待定、快切取消与同封面稳定"
       });
       expect(latestResolved.paletteSource).toBe("smart-fallback");
       expect(latestResolved.canPinMatch).toBe(false);
+      const calls = acquireCoverObjectUrlMock.mock.calls.length;
+      view.rerender(<Probe track={failed} enabled />);
+      await act(async () => { await Promise.resolve(); });
+      expect(acquireCoverObjectUrlMock).toHaveBeenCalledTimes(calls + 1);
+      await act(async () => { pendingImages.get("blob:cover-err")?.onload?.(); });
+      expect(latestResolved.paletteSource).toMatch(/^smart-(hit|gray)$/);
     } finally {
       vi.stubGlobal("Image", OriginalImage);
     }

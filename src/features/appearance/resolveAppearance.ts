@@ -13,8 +13,22 @@ import {
   getCoverPaletteStyle,
   GLOW_INTENSITY_VALUES,
 } from "../stage/coverPalette";
-import { getMonetStyle } from "./appearancePreferences";
-import { formatRgbSpace, parseHex, parseRgbString, relativeLuminanceRgb, rgbToHex } from "./colorMath";
+import {
+  getMaterialEnergy,
+  getMaterialMotion,
+  getMaterialOpacityPercent,
+  getMaterialSpeed,
+  getMonetStyle,
+} from "./appearancePreferences";
+import {
+  ensureContrastHex,
+  formatRgbSpace,
+  mixHex,
+  parseHex,
+  parseRgbString,
+  relativeLuminanceRgb,
+  rgbToHex,
+} from "./colorMath";
 import { getMaterialById } from "./materials";
 import { matchPresetFromFeatures } from "./matchPreset";
 import {
@@ -26,6 +40,7 @@ import {
 } from "./monetEngine";
 import { getPresetById } from "./presets";
 import {
+  buildImmersiveSurfaceTokens,
   buildNeutralFallbackStops,
   deriveCardImmersiveTokens,
   deriveCardRhineTokens,
@@ -41,7 +56,9 @@ import type {
   Five,
   HctTriple,
   Hex,
+  MaterialDynamicPalette,
   MaterialId,
+  MaterialMotionMode,
   MaterialStrength,
   MonetCoverSeed,
   MonetGrayGuardMode,
@@ -49,7 +66,7 @@ import type {
   Stroke,
 } from "./types";
 
-export const APPEARANCE_ALGORITHM_VERSION = 2;
+export const APPEARANCE_ALGORITHM_VERSION = 3;
 
 export type PaletteResolutionSource =
   | "native"
@@ -129,18 +146,53 @@ export interface ResolvedAppearance {
   readonly effectiveRhineStroke: Stroke;
   readonly materialId: MaterialId | null;
   readonly materialStrength: MaterialStrength;
+  readonly materialMotion: MaterialMotionMode;
+  readonly effectiveMaterialMotion: MaterialMotionMode;
+  readonly materialSpeed: number;
+  readonly materialEnergy: number;
+  readonly materialOpacityPercent: number;
   readonly materialTone: CoverTone;
   readonly materialOpacityStage: number;
   readonly materialOpacityImmersive: number;
   readonly materialOpacityRhine: number;
+  readonly dynamicMaterialOpacityStage: number;
+  readonly dynamicMaterialOpacityImmersive: number;
+  readonly dynamicMaterialOpacityRhine: number;
+  readonly materialPaletteStage: MaterialDynamicPalette;
+  readonly materialPaletteImmersive: MaterialDynamicPalette;
+  readonly materialPaletteRhine: MaterialDynamicPalette;
 }
 
-const STRENGTH_STAGE_OPACITY: Record<MaterialStrength, number> = {
-  off: 0,
-  subtle: 0.065,
-  standard: 0.125,
-  strong: 0.195,
-};
+function cssColorToHex(value: string | undefined, fallback: Hex): Hex {
+  if (!value) return fallback;
+  const rgb = parseRgbString(value);
+  return rgb ? rgbToHex(rgb) : fallback;
+}
+
+function deriveDynamicMaterialPalette(
+  tone: CoverTone,
+  backdrop: Hex,
+  accentCandidate: Hex,
+  glowColors: ResolvedGlowColors,
+): MaterialDynamicPalette {
+  const glowPrimary = cssColorToHex(glowColors.primary, accentCandidate);
+  const glowVibrant = cssColorToHex(glowColors.vibrant, accentCandidate);
+  const glowAmbient = cssColorToHex(glowColors.ambient, backdrop);
+  const glowTop = cssColorToHex(glowColors.top, glowPrimary);
+  const tintedInk =
+    tone === "dark"
+      ? mixHex(accentCandidate, "#F4FCFE", 0.34)
+      : mixHex(accentCandidate, "#1C1A18", 0.26);
+  const ink = ensureContrastHex(tintedInk, backdrop, 4.5);
+  return {
+    ink,
+    backdrop,
+    glowPrimary,
+    glowVibrant,
+    glowAmbient,
+    glowTop,
+  };
+}
 
 function toRgbaString(hex: Hex, alpha = 1): string {
   const rgb = parseHex(hex) ?? [24, 33, 31];
@@ -322,8 +374,9 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     : (resolvedPreset?.recommendedTone ?? "dark");
   const resolvedCustomStageTone = !hasActiveTheme || preferences.stageTone === "auto"
     ? autoTone : preferences.stageTone;
-  const computedStageTone = uiMode === "normal" && view === "stage" && (hasActiveTheme || hasTrack)
-    ? resolvedCustomStageTone : "dark";
+  // The stage remains visible behind the fading lyrics sheet. Only the library needs a dark shell.
+  const stageTone = hasActiveTheme || hasTrack ? resolvedCustomStageTone : "dark";
+  const computedStageTone = uiMode === "normal" && view !== "library" ? stageTone : "dark";
 
   const stageMotionAllowed = lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && !reducedMotion;
   const immersiveMotionAllowed = lyricMotionEnabled && !gameModeActive && !reducedMotion;
@@ -339,9 +392,8 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     staticOnly: true,
   });
 
-  const coverAutoTone: CoverTone = analysis?.tone ?? resolvedCustomStageTone;
-  const immersiveResolvedTone: CoverTone =
-    immersiveTheme === "auto" ? coverAutoTone : immersiveTheme;
+  const immersiveResolvedTone: CoverTone = immersiveTheme === "auto" ? stageTone : immersiveTheme;
+  const followStage = immersiveTheme === "auto" && computedStageTone === stageTone;
   const immersiveGlowIntensity: GlowIntensityLevel =
     !hasActiveTheme && glowIntensity === "off" ? "subtle" : glowIntensity;
 
@@ -392,14 +444,22 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
       glowIntensity,
       effectiveStageStroke,
     );
-    const monetImmersive = resolveMonetImmersiveTokens(
-      monetSeed,
-      monetStyle,
-      immersiveResolvedTone,
-      immersiveGlowIntensity,
-      effectiveImmersiveStroke,
-      explicitLyricStops,
-    );
+    const roles = monetStage.roles;
+    stageBgHex = roles.base;
+    stageCheckBackgrounds = [roles.compositedBackdrop, roles.raised];
+    const stageInk = explicitLyricStops
+      ? deriveLyricInkTokens(explicitLyricStops, stageBgHex, effectiveStageStroke, stageCheckBackgrounds)
+      : monetStage.lyricTokens;
+    const monetImmersive = followStage && effectiveStageStroke === effectiveImmersiveStroke
+      ? null
+      : resolveMonetImmersiveTokens(
+          monetSeed,
+          monetStyle,
+          immersiveResolvedTone,
+          immersiveGlowIntensity,
+          effectiveImmersiveStroke,
+          explicitLyricStops,
+        );
     const monetRhine = resolveMonetRhineTokens(
       monetSeed,
       monetStyle,
@@ -408,8 +468,6 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     );
 
     resolvedStops = monetStage.paletteSwatches;
-    stageBgHex = monetStage.roles.base;
-    stageCheckBackgrounds = [monetStage.roles.compositedBackdrop, monetStage.roles.raised];
     monetInfo = {
       style: monetStyle,
       styleLabel: monetStyleMeta.label,
@@ -423,9 +481,8 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
       smartMaterialPreset,
     };
 
-    const roles = monetStage.roles;
     glowColors =
-      view === "lyrics" && uiMode === "normal"
+      monetImmersive && view === "lyrics" && uiMode === "normal"
         ? {
             primary: toRgbaString(monetImmersive.glowPrimary),
             vibrant: toRgbaString(monetImmersive.glowVibrant),
@@ -463,7 +520,8 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
       "--album-spectrum-spine": toRgbaString(roles.spectrumSpine),
     } as CSSProperties;
 
-    const immTokens = monetImmersive.tokens;
+    const immTokens = monetImmersive?.tokens
+      ?? buildImmersiveSurfaceTokens(stageTone, roles.base, roles.ink, roles.muted, stageInk);
     immersiveStyle = {
       "--lyric-flow-bg": toRgbaString(immTokens.bg),
       "--lyric-flow-header-ink": toRgbaString(immTokens.headerInk),
@@ -477,13 +535,7 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
       ...buildLyricCssVars(immTokens.lyric, effectiveImmersiveStroke, "flow"),
     } as CSSProperties;
 
-    stageLyricStyle = buildLyricCssVars(
-      explicitLyricStops
-        ? deriveLyricInkTokens(explicitLyricStops, stageBgHex, effectiveStageStroke, stageCheckBackgrounds)
-        : monetStage.lyricTokens,
-      effectiveStageStroke,
-      "wipe",
-    );
+    stageLyricStyle = buildLyricCssVars(stageInk, effectiveStageStroke, "wipe");
 
     rhineStyle = {
       "--rh-accent": toRgbaString(monetRhine.accent),
@@ -493,7 +545,8 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     } as CSSProperties;
     rhineLyricStyle = buildLyricCssVars(monetRhine.lyric, effectiveRhineStroke, "wipe");
   } else {
-    if (!resolvedStops) {
+    const roles = resolvedStops ? deriveStageSurfaceRoles(resolvedStops, computedStageTone, glowIntensity) : null;
+    if (!roles) {
       shellStyle = getCoverPaletteStyle(nativePalette, intensityValue);
       glowColors = {
         primary: nativePalette.primary,
@@ -503,7 +556,6 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
       };
       stageBgHex = computedStageTone === "light" ? "#E8ECEA" : "#141A22";
     } else {
-      const roles = deriveStageSurfaceRoles(resolvedStops, computedStageTone, glowIntensity);
       stageBgHex = roles.base;
       stageCheckBackgrounds = [roles.compositedBackdrop, roles.raised];
       glowColors = {
@@ -538,10 +590,15 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     }
 
     const lyricSourceStops: Five | null = explicitLyricStops ?? resolvedStops;
+    const stageLyricStops = lyricSourceStops ?? (preferences.stageStroke !== "existing" ? nativeStops : null);
+    const stageInk = stageLyricStops
+      ? deriveLyricInkTokens(stageLyricStops, stageBgHex, effectiveStageStroke, stageCheckBackgrounds)
+      : null;
+    stageLyricStyle = stageInk ? buildLyricCssVars(stageInk, effectiveStageStroke, "wipe") : {};
 
     // Immersive Tokens & Style
     if (!resolvedStops && preferences.lyricSource === "theme") {
-      const nativeImmersive = deriveImmersiveLyricTokens(nativePalette, immersiveTheme);
+      const nativeImmersive = deriveImmersiveLyricTokens(nativePalette, immersiveResolvedTone);
       if (preferences.immersiveStroke === "existing") {
         immersiveStyle = nativeImmersive.style;
       } else {
@@ -559,13 +616,16 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     } else {
       const ifaceStops = resolvedStops ?? nativeStops;
       const effectiveLyricStops = lyricSourceStops ?? ifaceStops;
-      const immersiveTokens = deriveCardImmersiveTokens(
-        ifaceStops,
-        effectiveLyricStops,
-        immersiveResolvedTone,
-        effectiveImmersiveStroke,
-        immersiveGlowIntensity,
-      );
+      const immersiveTokens = followStage && roles
+        ? buildImmersiveSurfaceTokens(
+            stageTone, roles.base, roles.ink, roles.muted,
+            stageInk && effectiveStageStroke === effectiveImmersiveStroke
+              ? stageInk
+              : deriveLyricInkTokens(effectiveLyricStops, stageBgHex, effectiveImmersiveStroke, stageCheckBackgrounds),
+          )
+        : deriveCardImmersiveTokens(
+            ifaceStops, effectiveLyricStops, immersiveResolvedTone, effectiveImmersiveStroke, immersiveGlowIntensity,
+          );
       immersiveStyle = {
         "--lyric-flow-bg": toRgbaString(immersiveTokens.bg),
         "--lyric-flow-header-ink": toRgbaString(immersiveTokens.headerInk),
@@ -579,18 +639,6 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
         ...buildLyricCssVars(immersiveTokens.lyric, effectiveImmersiveStroke, "flow"),
       } as CSSProperties;
     }
-
-    // Standard Stage Lyric Style (keep native default completely untouched when stroke === "existing")
-    const stageLyricStops: Five | null =
-      lyricSourceStops ?? (preferences.stageStroke !== "existing" ? nativeStops : null);
-    stageLyricStyle =
-      stageLyricStops === null
-        ? {}
-        : buildLyricCssVars(
-            deriveLyricInkTokens(stageLyricStops, stageBgHex, effectiveStageStroke, stageCheckBackgrounds),
-            effectiveStageStroke,
-            "wipe",
-          );
 
     // Rhine Mode DOM Style & Lyric Style
     if (resolvedStops) {
@@ -615,9 +663,12 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     }
   }
 
-  // 5. Resolve Material Layer
+  // 5. Resolve Material Layer (static SVG + dynamic Canvas parameters & palettes)
+  const rawOpacityPercent = forcedColors ? 0 : getMaterialOpacityPercent(preferences);
+  const effectiveStrength: MaterialStrength =
+    forcedColors || rawOpacityPercent <= 0 ? "off" : preferences.strength;
   let materialId: MaterialId | null = null;
-  if (!forcedColors && preferences.strength !== "off") {
+  if (!forcedColors && effectiveStrength !== "off") {
     if (preferences.material === "preset") {
       materialId =
         preferences.mode === "monet"
@@ -628,15 +679,77 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     }
   }
   const materialSpec = materialId ? getMaterialById(materialId) : null;
+  const materialOpacityPercent = materialSpec ? rawOpacityPercent : 0;
+  const densityUnit = materialOpacityPercent / 100;
   const baseStageOpacity =
-    materialSpec && preferences.strength !== "off"
-      ? STRENGTH_STAGE_OPACITY[preferences.strength] * materialSpec.densityFactor
+    materialSpec && effectiveStrength !== "off"
+      ? densityUnit * 0.25 * materialSpec.densityFactor
       : 0;
+
+  const materialMotion = getMaterialMotion(preferences);
+  const effectiveMaterialMotion: MaterialMotionMode =
+    !materialId || forcedColors || gameModeActive || reducedMotion || materialOpacityPercent <= 0
+      ? "static"
+      : materialMotion;
+  const materialSpeed = getMaterialSpeed(preferences);
+  const materialEnergy = getMaterialEnergy(preferences);
 
   const stageMaterialTone: CoverTone =
     computedStageTone === "light" || relativeLuminanceRgb(parseHex(stageBgHex) ?? [20, 20, 20]) > 0.35
       ? "light"
       : "dark";
+
+  const shellVars = shellStyle as Record<string, string | undefined>;
+  const immVars = immersiveStyle as Record<string, string | undefined>;
+  const rhineVars = rhineStyle as Record<string, string | undefined>;
+
+  const stageAccentHex = cssColorToHex(
+    shellVars["--album-accent"] ?? shellVars["--cover-accent-light"] ?? glowColors.vibrant,
+    stageMaterialTone === "dark" ? "#91E9DB" : "#754B34",
+  );
+  const materialPaletteStage = deriveDynamicMaterialPalette(
+    stageMaterialTone,
+    stageBgHex,
+    stageAccentHex,
+    glowColors,
+  );
+
+  const immBgHex = cssColorToHex(
+    immVars["--lyric-flow-bg"],
+    immersiveResolvedTone === "light" ? "#F5F8FC" : "#0D131C",
+  );
+  const immAccentHex = cssColorToHex(
+    immersiveResolvedTone === "dark"
+      ? (immVars["--lyric-flow-crest"] ?? shellVars["--album-accent"] ?? glowColors.vibrant)
+      : (immVars["--lyric-flow-ink"] ?? shellVars["--album-accent"] ?? glowColors.primary),
+    immersiveResolvedTone === "dark" ? "#91E9DB" : "#38566E",
+  );
+  const materialPaletteImmersive = deriveDynamicMaterialPalette(
+    immersiveResolvedTone,
+    immBgHex,
+    immAccentHex,
+    glowColors,
+  );
+
+  const rhinePaperHex = cssColorToHex(rhineVars["--rh-paper-tint"], "#ECEBE7");
+  const rhineAccentHex = cssColorToHex(rhineVars["--rh-accent"], "#B96E2D");
+  const rhineAccentStrongHex = cssColorToHex(rhineVars["--rh-accent-strong"], "#94521F");
+  const materialPaletteRhine: MaterialDynamicPalette = {
+    ink: ensureContrastHex(rhineAccentHex, "#ECEBE7", 3.8),
+    backdrop: rhinePaperHex,
+    glowPrimary: rhineAccentHex,
+    glowVibrant: rhineAccentStrongHex,
+    glowAmbient: "#E2E0DB",
+    glowTop: "#F4F3EE",
+  };
+
+  const dynamicMaterialOpacityStage = materialId
+    ? densityUnit * (stageMaterialTone === "light" ? 0.85 : 1)
+    : 0;
+  const dynamicMaterialOpacityImmersive = materialId
+    ? densityUnit * 0.57 * (immersiveResolvedTone === "light" ? 0.85 : 1)
+    : 0;
+  const dynamicMaterialOpacityRhine = materialId ? densityUnit * 0.42 : 0;
 
   const glowPaletteKey = JSON.stringify({
     mode: preferences.mode,
@@ -663,9 +776,15 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     smartMaterialPresetId: smartMaterialPreset?.id ?? null,
     stops: resolvedStops,
     stageTone: computedStageTone,
+    immersiveTheme,
     immersiveTone: immersiveResolvedTone,
     materialId,
-    strength: preferences.strength,
+    strength: effectiveStrength,
+    materialMotion,
+    effectiveMaterialMotion,
+    materialSpeed,
+    materialEnergy,
+    materialOpacityPercent,
     lyricSource: preferences.lyricSource,
     lyricId: preferences.lyricId,
     effectiveStageStroke,
@@ -701,11 +820,22 @@ export function resolveAppearance(input: ResolveAppearanceInput): ResolvedAppear
     effectiveImmersiveStroke,
     effectiveRhineStroke,
     materialId,
-    materialStrength: forcedColors ? "off" : preferences.strength,
+    materialStrength: effectiveStrength,
+    materialMotion,
+    effectiveMaterialMotion,
+    materialSpeed,
+    materialEnergy,
+    materialOpacityPercent,
     materialTone: uiMode === "rhine" ? "light" : uiMode === "normal" && view === "lyrics" ? immersiveResolvedTone : stageMaterialTone,
     materialOpacityStage: baseStageOpacity,
     materialOpacityImmersive: baseStageOpacity * 0.4,
     materialOpacityRhine: baseStageOpacity * 0.25,
+    dynamicMaterialOpacityStage,
+    dynamicMaterialOpacityImmersive,
+    dynamicMaterialOpacityRhine,
+    materialPaletteStage,
+    materialPaletteImmersive,
+    materialPaletteRhine,
   };
 }
 

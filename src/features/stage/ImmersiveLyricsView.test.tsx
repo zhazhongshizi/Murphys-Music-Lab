@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { App } from "../../app/App";
+import { writeAppearancePreferences, DEFAULT_APPEARANCE_PREFERENCES } from "../appearance/appearancePreferences";
 import { publishGameModeEnabled } from "../player/gameModeState";
 import * as playerStore from "../player/playerStore";
 import { computeWordSweep, MAX_INTERPOLATION_LEAD_MS, readInterpolatedPositionMs } from "./lyricClock";
@@ -362,6 +363,31 @@ describe("Immersive cover-flow lyric view & word-timed engine", () => {
     advance(2_800);
     expect(second).toHaveAttribute("data-word-state", "singing");
     expect(pendingFrames.size).toBe(1);
+  });
+
+  it("keeps the stage palette under the automatic sheet and restores it after a manual override", async () => {
+    writeAppearancePreferences({ ...DEFAULT_APPEARANCE_PREFERENCES, mode: "fixed", fixedId: "02" });
+    localStorage.setItem("qqmusic_immersive_lyric_theme", "auto");
+    const user = userEvent.setup();
+    const { container } = render(<App />);
+    const shell = container.querySelector<HTMLElement>(".app-shell")!;
+    const base = shell.style.getPropertyValue("--album-base");
+    expect(base).toBeTruthy();
+    fireEvent.keyDown(window, { key: "l" });
+    const sheet = screen.getByRole("main", { name: "沉浸流光歌词" });
+    expect(sheet.parentElement).toBe(shell);
+    expect(shell).toHaveAttribute("data-cover-tone", "light");
+    expect(sheet).toHaveAttribute("data-theme", "auto");
+    expect(sheet.style.getPropertyValue("--lyric-flow-bg")).toBe(base);
+    await user.click(within(sheet).getByRole("button", { name: "流光色调：自动" }));
+    await user.click(within(sheet).getByRole("button", { name: "流光色调：浅色" }));
+    expect(sheet).toHaveAttribute("data-tone", "dark");
+    expect(shell).toHaveAttribute("data-cover-tone", "light");
+    await user.click(within(sheet).getByRole("button", { name: "流光色调：深色" }));
+    expect(sheet).toHaveAttribute("data-tone", "light");
+    expect(sheet.style.getPropertyValue("--lyric-flow-bg")).toBe(base);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(shell.style.getPropertyValue("--album-base")).toBe(base);
   });
 
   it("opens immersive lyric view via button or shortcut L, toggles 译/音/色调, and exits with Escape", async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { SourceBadge } from "../providers/SourceBadge";
+import { PlayingBars } from "./PlayingBars";
 
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
@@ -389,8 +390,8 @@ export function QueueDrawer({ open, onClose, editable = true, presentation = "dr
               }}
               type="button"
             >
-              <span className="queue-list__index">{active ? <Icon name="play" size={13} /> : String(index + 1).padStart(2, "0")}</span>
-              <span>
+              <span className="queue-list__index">{active ? <PlayingBars /> : String(index + 1).padStart(2, "0")}</span>
+              <span className="source-title">
                 <strong>{track.title}</strong>
                 <SourceBadge track={track} />
               </span>

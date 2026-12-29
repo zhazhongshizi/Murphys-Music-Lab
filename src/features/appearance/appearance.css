@@ -11,6 +11,18 @@
   background-repeat: repeat;
 }
 
+.album-material-layer--dynamic {
+  overflow: hidden;
+  contain: layout style paint;
+}
+
+.album-material-layer__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .album-material-layer--stage {
   z-index: -1;
   -webkit-mask-image:

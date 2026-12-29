@@ -6,6 +6,8 @@ const generatedIcons = { discovery: discoveryCompass, "memory-tape": memoryTape 
 type GeneratedIconName = keyof typeof generatedIcons;
 
 export type IconName = GeneratedIconName
+  | "arrow-up-right"
+  | "status-dot"
   | "back"
   | "close"
   | "cassette-add"
@@ -76,6 +78,8 @@ export function Icon({ name, size = 20 }: IconProps) {
   }
 
   const paths: Record<Exclude<IconName, GeneratedIconName>, ReactNode> = {
+    "arrow-up-right": <path d="M5 19 19 5M6 5h13v13" />,
+    "status-dot": <circle cx="12" cy="12" r="8" fill="currentColor" stroke="none" />,
     back: <path d="m15 18-6-6 6-6M9 12h11" />,
     close: <path d="M6 6l12 12M18 6 6 18" />,
     "cassette-add": <><path d="M11 17H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5M9.8 9h4.4M17.5 14v7M14 17.5h7" /><circle cx="8" cy="9" r="1.8" /><circle cx="16" cy="9" r="1.8" /></>,
@@ -128,6 +132,7 @@ export function Icon({ name, size = 20 }: IconProps) {
     <svg
       aria-hidden="true"
       className="icon"
+      style={name === "arrow-up-right" || name === "status-dot" ? { verticalAlign: "middle" } : undefined}
       fill="none"
       height={size}
       viewBox="0 0 24 24"

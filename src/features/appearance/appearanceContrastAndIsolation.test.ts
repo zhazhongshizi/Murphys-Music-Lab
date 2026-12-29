@@ -229,7 +229,44 @@ describe("A7 全 20 张色卡多场景对比度与防碰撞核验", () => {
     ).toBe(true);
   });
 
-  it("沉浸自动明暗在无封面图时回落到自选舞台调性，且不破坏曲库深色基座", () => {
+  it.each([
+    { mode: "smart", stageTone: "auto", fixedId: "01" },
+    { mode: "fixed", stageTone: "auto", fixedId: "02" },
+    { mode: "native", stageTone: "light", fixedId: "01" },
+    { mode: "monet", stageTone: "light", fixedId: "01" },
+  ] as const)("沉浸自动继承 $mode 舞台底色、光晕、材质和歌词，手动明暗仍可覆盖", (selection) => {
+    const pixels = new Uint8ClampedArray(32 * 32 * 4);
+    for (let i = 0; i < pixels.length; i += 4) pixels.set([148, 137, 133, 255], i);
+    const { analysis, palette } = extractPaletteBundleFromPixels(pixels, pixels.length);
+    expect(analysis.tone).toBe("dark");
+    const input = {
+      preferences: { ...DEFAULT_APPEARANCE_PREFERENCES, ...selection },
+      nativePalette: palette, coverAnalysis: { kind: "image", analysis },
+      uiMode: "normal", immersiveTheme: "auto", hasTrack: true,
+      glowIntensity: "standard", lyricMotionEnabled: true, stageWordSweepEnabled: true,
+      gameModeActive: false, reducedMotion: false, forcedColors: false,
+    } as const;
+    const stage = resolveAppearance({ ...input, view: "stage" });
+    const lyrics = resolveAppearance({ ...input, view: "lyrics" });
+    expect(lyrics.immersiveResolvedTone).toBe(stage.stageTone);
+    expect(lyrics.stageTone).toBe(stage.stageTone);
+    expect(lyrics.shellStyle).toEqual(stage.shellStyle);
+    expect(lyrics.glowColors).toEqual(stage.glowColors);
+    expect(lyrics.materialId).toBe(stage.materialId);
+    const flow = lyrics.immersiveStyle as Record<string, string>;
+    const wipe = stage.stageLyricStyle as Record<string, string>;
+    expect(flow["--lyric-flow-bg"]).toBe((stage.shellStyle as Record<string, string>)["--album-base"]);
+    for (const key of ["ink", "crest", "unsung", "sub-active", "sub-muted"]) {
+      expect(flow[`--lyric-flow-${key}`]).toBe(wipe[`--lyric-stroke-${key}`]);
+    }
+    const opposite = stage.stageTone === "light" ? "dark" : "light";
+    const manual = resolveAppearance({ ...input, view: "lyrics", immersiveTheme: opposite });
+    expect(manual.immersiveResolvedTone).toBe(opposite);
+    expect(manual.shellStyle).toEqual(stage.shellStyle);
+    expect((manual.immersiveStyle as Record<string, string>)["--lyric-flow-bg"]).not.toBe(flow["--lyric-flow-bg"]);
+  });
+
+  it("沉浸自动明暗在无封面图时跟随自选舞台调性，且不破坏曲库深色基座", () => {
     const snowImmersiveAuto = resolveAppearance({
       preferences: { ...DEFAULT_APPEARANCE_PREFERENCES, mode: "fixed", fixedId: "13", stageTone: "auto" },
       nativePalette: DEFAULT_PALETTE,

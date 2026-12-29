@@ -513,11 +513,10 @@ function TerminalQueuePanel({ currentTrack, queue }: TerminalQueuePanelProps) {
               <li className={active ? "is-active" : ""} key={track.id}>
                 <span>{String(index + 1).padStart(2, "0")}</span>
                 <button onClick={() => playerActions.playTrack(track.id)} type="button">
-                  <strong>{track.title}</strong>
-                  <SourceBadge track={track} />
+                  <span className="source-title"><strong>{track.title}</strong><SourceBadge track={track} /></span>
                   <small>{track.artist}</small>
                 </button>
-                {active ? <i aria-label="正在播放">●</i> : null}
+                {active ? <i aria-label="正在播放"><Icon name="status-dot" size={11} /></i> : null}
               </li>
             );
           })}
@@ -558,13 +557,15 @@ function TerminalNowPlaying({
       <section className="terminal-now-playing">
         <div className="terminal-mini__vinyl-wrap">
           <TerminalVinyl hasTrack={Boolean(currentTrack)} isPlaying={isPlaying} />
-          <span className="terminal-vinyl-caption">↻ 33⅓ RPM · {status}</span>
+          <span className="terminal-vinyl-caption"><Icon name="refresh" size={14} /> 33⅓ RPM · {status}</span>
         </div>
 
         <section aria-label="当前歌曲" className="terminal-track-info">
           <span className="terminal-eyebrow">NOW PLAYING</span>
-          <h1>{currentTrack?.title ?? "Nothing playing"}</h1>
-          {currentTrack && <SourceBadge track={currentTrack} />}
+          <div className="source-title">
+            <h1>{currentTrack?.title ?? "Nothing playing"}</h1>
+            {currentTrack && <SourceBadge track={currentTrack} />}
+          </div>
           <p>{currentTrack?.artist ?? "从曲库选择一首歌"}</p>
           <small>{currentTrack?.album ?? "VINYL GREENHOUSE"}</small>
         </section>

@@ -84,13 +84,13 @@ export function RecommendationShelf({ kind, accountKey, active, hidden, onOpen }
       </> : <>
         <dl><div><dt>曲目</dt><dd>{selected.playlist.songCount} 首</dd></div><div><dt>播放</dt><dd>{selected.playlist.listenCount.toLocaleString()} 次</dd></div></dl>
         {selected.playlist.description && <p className="discovery-description">{selected.playlist.description}</p>}
-        <button className="discovery-primary" type="button" onClick={() => onOpen(selected.playlist)}>查看歌单 ↗</button>
+        <button className="discovery-primary" type="button" onClick={() => onOpen(selected.playlist)}>查看歌单 <Icon name="arrow-up-right" size={14} /></button>
       </>}
     </>;
   }
   return <section className="discovery-recommendations" aria-label={label} hidden={hidden}>
     <div className="discovery-toolbar"><p>{accountKey.startsWith("authenticated:") ? "当前账号" : "登录后可获得个人推荐"}{page && ` · 本页 ${items.length} ${kind === "playlists" ? "张歌单" : "首"}`}</p>
-      <button type="button" disabled={busy || !active} onClick={refresh}><span aria-hidden="true">↻</span> 刷新推荐</button></div>
+      <button type="button" disabled={busy || !active} onClick={refresh}><span aria-hidden="true"><Icon name="refresh" size={14} /></span> 刷新推荐</button></div>
     {error ? <p className="discovery-state" role="alert">推荐暂时不可用，检查网络后可刷新重试。</p> : !page ? <p className="discovery-state" role="status">正在读取推荐…</p> : <>
       {!!page.warningCount && <p className="discovery-warning" role="status">部分内容暂时不可用，已显示可用推荐。</p>}
       {!items.length ? <p className="discovery-state">暂时没有推荐内容，稍后刷新试试。</p> : <div className="discovery-layout">
@@ -103,7 +103,7 @@ export function RecommendationShelf({ kind, accountKey, active, hidden, onOpen }
               <div className="discovery-card-caption"><span><strong title={title(item)}>{title(item)}</strong><small>{item.kind === "song" ? item.song.artist : `${item.playlist.songCount} 首 · ${item.playlist.listenCount.toLocaleString()} 次播放`}</small></span>
                 <button type="button" className="discovery-card-action" disabled={busy || !active} aria-label={`${item.kind === "song" ? "播放" : "打开歌单"} ${title(item)}`} onClick={() => {
                   setSelectedId(id(item)); if (item.kind === "song") void act(item.song, "play"); else onOpen(item.playlist);
-                }}>{item.kind === "song" ? <Icon name="play" size={16} /> : <span aria-hidden="true">↗</span>}</button>
+                }}>{item.kind === "song" ? <Icon name="play" size={16} /> : <span aria-hidden="true"><Icon name="arrow-up-right" size={14} /></span>}</button>
               </div>
             </article>
             {index === inlineAfter && <aside className="discovery-dossier discovery-dossier-inline" aria-label="选中磁带档案">{dossier()}</aside>}

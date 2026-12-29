@@ -33,14 +33,33 @@ function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+export interface SpectrumStageCommandOptions {
+  readonly reactiveMaterial?: boolean;
+}
+
 /** Change the backend stage lifecycle without exposing any capture data. */
-export async function spectrumSetStageActive(active: boolean): Promise<void> {
+export async function spectrumSetStageActive(
+  active: boolean,
+  options?: SpectrumStageCommandOptions,
+): Promise<void> {
   if (typeof active !== "boolean") return invalid();
+  if (
+    options !== undefined &&
+    (typeof options !== "object" ||
+      options === null ||
+      (options.reactiveMaterial !== undefined && typeof options.reactiveMaterial !== "boolean"))
+  ) {
+    return invalid();
+  }
   if (!isTauriRuntime()) throw new SpectrumAdapterError("QMG-SPECTRUM-001");
+
+  const payload = options?.reactiveMaterial
+    ? { active, reactiveMaterial: true }
+    : { active };
 
   try {
     const { invoke } = await import("@tauri-apps/api/core");
-    await invoke(SPECTRUM_COMMANDS.setStageActive, { active });
+    await invoke(SPECTRUM_COMMANDS.setStageActive, payload);
   } catch (error) {
     if (error instanceof SpectrumAdapterError) throw error;
     throw new SpectrumAdapterError("QMG-SPECTRUM-001");

@@ -84,14 +84,14 @@ export default function HistoryArchive({ active, quality, superPerformance, rend
       <p className="rhine-eyebrow">TAPE / {String(currentPage * PAGE_SIZE + selected + 1).padStart(3, "0")}</p>
       <h2>{chosen.title}</h2><p><SongArtistLinks track={chosen} /></p>
       <SourceBadge track={chosen} /><dl className="rhine-history-metadata"><div><dt>上次播放</dt><dd>{dateFormat.format(chosen.playedAtUnixMs)}</dd></div><div><dt>所属专辑</dt><dd>{chosen.album || "暂无专辑信息"}</dd></div></dl>
-      <div className="rhine-history-actions"><button className="rhine-history-primary" disabled={busy} onClick={() => void play(selected)} aria-label={`播放 ${chosen.title}`}><Icon name="play" size={16} />{busy ? "正在装载…" : "播放磁带"}</button><button onClick={onDeck}>进入磁带机 ↗</button></div>
+      <div className="rhine-history-actions"><button className="rhine-history-primary" disabled={busy} onClick={() => void play(selected)} aria-label={`播放 ${chosen.title}`}><Icon name="play" size={16} />{busy ? "正在装载…" : "播放磁带"}</button><button onClick={onDeck}>进入磁带机 <Icon name="arrow-up-right" size={14} /></button></div>
     </section> : <section className="rhine-selection rhine-history-selection rhine-history-glass" aria-label="选中歌曲">
       <i className="rhine-history-screw" aria-hidden="true" /><i className="rhine-history-screw" aria-hidden="true" />
       <div className="rhine-history-panel-label"><span>TAPE SELECT / 选中磁带</span><span>{String(currentPage * PAGE_SIZE + selected + 1).padStart(3, "0")} / {String(matches.length).padStart(3, "0")}</span></div>
       <div className="rhine-history-song-head"><SongCover cacheKey={chosen.coverCacheKey} title={chosen.title} /><div><h2>{chosen.title}</h2><SongArtistLinks track={chosen} /></div></div>
       <div className="rhine-history-ruler" aria-hidden="true" />
       <SourceBadge track={chosen} /><dl className="rhine-history-metadata"><div><dt>上次播放</dt><dd>{dateFormat.format(chosen.playedAtUnixMs)}</dd></div><div><dt>所属专辑</dt><dd>{chosen.album || "暂无专辑信息"}</dd></div></dl>
-      <div className="rhine-history-actions"><button className="rhine-history-primary" disabled={busy} onClick={() => void play(selected)} aria-label={`播放 ${chosen.title}`}><Icon name="play" size={16} />{busy ? "正在装载…" : "播放"}</button><button onClick={() => open(selected)} aria-label="抽取磁带 · 查看歌曲 ↗"><Icon name="eject" size={16} />抽取磁带</button></div>
+      <div className="rhine-history-actions"><button className="rhine-history-primary" disabled={busy} onClick={() => void play(selected)} aria-label={`播放 ${chosen.title}`}><Icon name="play" size={16} />{busy ? "正在装载…" : "播放"}</button><button onClick={() => open(selected)} aria-label="抽取磁带 · 查看歌曲"><Icon name="eject" size={16} />抽取磁带</button></div>
     </section>)}
     <footer className="rhine-catalog rhine-history-footer" hidden={detail && !!chosen}>
       <div className="rhine-card-list" aria-label="选择最近播放歌曲">{rows.map((entry, index) => <button key={entry.id} aria-label={`选择 ${entry.title}`} aria-pressed={selected === index} onClick={() => select(index)} onDoubleClick={() => open(index)}><SongCover cacheKey={entry.coverCacheKey} title={entry.title} /><span className="rhine-history-card-copy"><strong>{entry.title}</strong><small>{entry.artist}</small></span></button>)}</div>

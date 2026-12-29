@@ -12,6 +12,7 @@ import {
 import { Icon } from "../../components/Icon";
 import { WindowControls } from "../../components/WindowControls";
 import { getCurrentTrack, usePlayerSelector, type PlayerSnapshot } from "../player/playerStore";
+import { useSpectrumSnapshot } from "../spectrum/spectrumStore";
 import { DEFAULT_PALETTE, type ImmersiveLyricTheme } from "../stage/coverPalette";
 import { useAppearanceContext } from "./AppearanceContext";
 import {
@@ -20,7 +21,7 @@ import {
 } from "./appearancePreferences";
 import type { FontInstallNotice, FontPreviewState } from "./ColorLabFontSection";
 import { ensureCustomFontLoaded, unloadCustomFont } from "./customFontLoader";
-import { ColorLabInspector } from "./ColorLabInspector";
+import { ColorLabInspector, type ColorLabPreviewSignalMode } from "./ColorLabInspector";
 import { ColorLabPreviewStage, type ColorLabScene } from "./ColorLabPreviewStage";
 import { COLOR_LAB_SAMPLE_ALBUMS } from "./colorLabSamples";
 import { ColorLabSwatchShelf } from "./ColorLabSwatchShelf";
@@ -63,6 +64,7 @@ export function ColorLab({
   const currentTrack = usePlayerSelector(getCurrentTrack);
   const isPlaying = usePlayerSelector(selectIsPlaying);
   const nativeMode = usePlayerSelector(selectNativeMode);
+  const spectrumSnapshot = useSpectrumSnapshot();
 
   const headingRef = useRef<HTMLHeadingElement>(null);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
@@ -230,6 +232,10 @@ export function ColorLab({
     committed.stageTone,
     committed.material,
     committed.strength,
+    committed.materialMotion,
+    committed.materialSpeed,
+    committed.materialEnergy,
+    committed.materialOpacity,
     committed.lyricSource,
     committed.lyricId,
     committed.stageStroke,
@@ -241,6 +247,10 @@ export function ColorLab({
     draft.stageTone,
     draft.material,
     draft.strength,
+    draft.materialMotion,
+    draft.materialSpeed,
+    draft.materialEnergy,
+    draft.materialOpacity,
     draft.lyricSource,
     draft.lyricId,
     draft.stageStroke,
@@ -323,6 +333,10 @@ export function ColorLab({
       draft.stageTone,
       draft.material,
       draft.strength,
+      draft.materialMotion,
+      draft.materialSpeed,
+      draft.materialEnergy,
+      draft.materialOpacity,
       draft.lyricSource,
       draft.lyricId,
       draft.stageStroke,
@@ -669,6 +683,22 @@ export function ColorLab({
 
   const isDirty = !prefsEqual(draft, committed);
   const hoveredPreset = hoveredPresetId ? getPresetById(hoveredPresetId) : null;
+  const livePlaybackInPreview = !usingSample && isPlaying && nativeMode;
+  const useSimulatedBeat =
+    previewResolved.effectiveMaterialMotion === "reactive" &&
+    Boolean(previewResolved.materialId) &&
+    !livePlaybackInPreview;
+  const previewSignalMode: ColorLabPreviewSignalMode = (() => {
+    if (!previewResolved.materialId || previewResolved.effectiveMaterialMotion !== "reactive") {
+      return "none";
+    }
+    if (useSimulatedBeat) return "simulated";
+    if (spectrumSnapshot.status === "active") return "live";
+    if (spectrumSnapshot.status === "unavailable" || spectrumSnapshot.status === "failed") {
+      return "degraded";
+    }
+    return "starting";
+  })();
   const smartMatchedId = draft.mode === "smart" ? (draftModeResolved?.resolvedPreset?.id ?? null) : null;
   const draftMonetSmartPreset =
     draft.mode === "monet" ? (draftModeResolved?.monetInfo?.smartMaterialPreset ?? null) : null;
@@ -714,7 +744,11 @@ export function ColorLab({
               色彩实验室
             </h1>
             <span className="color-lab__en-badge">COLOR LAB</span>
-            {isDirty ? <span className="color-lab__dirty-pill">未应用</span> : null}
+            {isDirty ? (
+              <span className="color-lab__dirty-pill" aria-live="polite">
+                {draft.mode === "fixed" && committed.mode !== "fixed" ? "应用后将固定配色" : "未应用"}
+              </span>
+            ) : null}
           </div>
         </div>
 
@@ -774,6 +808,9 @@ export function ColorLab({
           onToggleSampleOverride={handleToggleSampleOverride}
           isPlaying={isPlaying}
           nativeMode={nativeMode}
+          closing={closing}
+          useSimulatedBeat={useSimulatedBeat}
+          previewSignalMode={previewSignalMode}
           windowRenderable={windowRenderable}
           windowFocused={windowFocused}
           glowIntensity={glowIntensity}
@@ -801,6 +838,9 @@ export function ColorLab({
           hoveredPreset={hoveredPreset}
           comparingOriginal={comparingOriginal}
           displayStops={displayStops}
+          gameModeActive={gameModeActive}
+          reducedMotion={reducedMotion}
+          previewSignalMode={previewSignalMode}
           inert={fullSizePreview}
           fontsResult={fontsResult}
           fontsLoading={fontsLoading}

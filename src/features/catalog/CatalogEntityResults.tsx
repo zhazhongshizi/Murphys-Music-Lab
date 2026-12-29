@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { useEffect, useRef, useState } from "react";
 import { getArtistAlbums, searchCatalogEntities } from "../../backend/catalogBrowseAdapter";
 import { nativeProviderArtistAlbums } from "../../backend/providersAdapter";
@@ -65,7 +66,7 @@ export function CatalogEntityResults({ kind, keyword = "", artistId, onOpen, pag
           {item.kind === "artist" ? <ArtistAvatar artist={item} thumbnail /> : item.kind === "album" ?
             <AlbumArtwork compact track={{ id: item.id, title: item.title, artist: "", coverCacheKey: item.coverCacheKey, accent: "#789575", artworkVariant: "fern" }} /> : <span className="catalog-entity-monogram" aria-hidden="true">♫</span>}
           <span><strong>{item.kind === "artist" ? item.name : item.title}</strong><small>{item.kind === "artist" ? "歌手 · 查看歌曲与专辑" : item.kind === "album" ? item.publishDate || "专辑" : `${item.songCount} 首歌曲`}</small></span>
-          <span aria-hidden="true">↗</span>
+          <span aria-hidden="true"><Icon name="arrow-up-right" size={14} /></span>
         </button>
       </li>)}</ul> : <p>没有找到匹配内容</p>}
       <nav className="catalog-browse-pages" aria-label={artistId ? "歌手专辑分页" : "分类搜索分页"}>

@@ -1,5 +1,6 @@
 import { useOutroPreview } from "./useOutroPreview";
 import { SourceBadge } from "../providers/SourceBadge";
+import { PlayingBars } from "../player/PlayingBars";
 import { Icon } from "../../components/Icon";
 import { Tooltip } from "../../components/Tooltip";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
@@ -29,8 +30,11 @@ function StageSongList({ nextId, nextLabel }: { nextId?: string | null; nextLabe
           <li key={track.id}>
             <button type="button" data-up-next={nextId === track.id ? "true" : undefined} aria-current={current?.id === track.id ? "true" : undefined}
               onClick={() => playerActions.playTrack(track.id)}>
-              <span className="stage-song-list__number">{current?.id === track.id ? "♪" : index + 1}</span>
-              <span className="stage-song-list__identity"><strong>{track.title}</strong><SourceBadge track={track} /><small>{nextId === track.id ? `${nextLabel} · ` : ""}{track.artist}</small></span>
+              <span className="stage-song-list__number">{current?.id === track.id ? <PlayingBars /> : index + 1}</span>
+              <span className="stage-song-list__identity">
+                <span className="source-title"><strong>{track.title}</strong><SourceBadge track={track} /></span>
+                <small>{nextId === track.id ? `${nextLabel} · ` : ""}{track.artist}</small>
+              </span>
             </button>
           </li>
         ))}

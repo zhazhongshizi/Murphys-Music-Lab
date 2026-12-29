@@ -57,6 +57,7 @@ import {
   stripLyricFonts,
 } from "../features/appearance/lyricFonts";
 import { ensureCommittedCustomFontsLoaded } from "../features/appearance/customFontLoader";
+import { useReactiveMaterialSpectrumDemand } from "../features/appearance/materialAudioSignal";
 import { resolveAppearance } from "../features/appearance/resolveAppearance";
 import { extractMonetSeedAsync } from "../features/appearance/monetSeedRunner";
 import type { AppearanceV1 } from "../features/appearance/types";
@@ -98,6 +99,7 @@ const WINDOWS_DYNAMIC_LYRICS_STORAGE_VALUE = "enabled" as const;
 
 const selectNativeMode = (snapshot: PlayerSnapshot) => snapshot.nativeMode;
 const selectIsPlaying = (snapshot: PlayerSnapshot) => snapshot.isPlaying;
+const selectActivePlaying = (snapshot: PlayerSnapshot) => Boolean(snapshot.isPlaying && !snapshot.playbackError);
 
 function readDynamicLyricsPreference(): boolean {
   try {
@@ -234,13 +236,16 @@ export function App() {
 
   const currentTrack = usePlayerSelector(getCurrentTrack);
   const isPlaying = usePlayerSelector(selectIsPlaying);
+  const activePlaying = usePlayerSelector(selectActivePlaying);
   const nativeMode = usePlayerSelector(selectNativeMode);
+  const reactiveMaterialDemand = useReactiveMaterialSpectrumDemand();
   const monetExtractionNeeded = committedAppearance.mode === "monet" || colorLabOpen;
   const { palette, analysisState, style: coverPaletteStyle } = useCoverPalette(
     currentTrack,
     glowIntensity,
     {
       enabled: staticVisualRenderable,
+      gameModeActive,
       trackPending: committedAppearance.mode !== "fixed" || committedAppearance.lyricSource === "cover" || colorLabOpen,
       monetExtractor: monetExtractionNeeded ? extractMonetSeedAsync : undefined,
     },
@@ -256,6 +261,10 @@ export function App() {
       committedAppearance.stageTone,
       committedAppearance.material,
       committedAppearance.strength,
+      committedAppearance.materialMotion,
+      committedAppearance.materialSpeed,
+      committedAppearance.materialEnergy,
+      committedAppearance.materialOpacity,
       committedAppearance.lyricSource,
       committedAppearance.lyricId,
       committedAppearance.stageStroke,
@@ -774,11 +783,25 @@ export function App() {
     fixtureStatus === "normal" &&
     !accountOpen;
 
+  const reactiveMaterialSpectrumActive =
+    reactiveMaterialDemand &&
+    windowRenderable &&
+    !gameModeActive &&
+    !reducedMotion &&
+    !forcedColors &&
+    activePlaying &&
+    currentTrack !== null &&
+    nativeMode &&
+    !accountOpen;
+
   return (
     <DesktopProviders>
     <AppearanceContext.Provider value={appearanceContextValue}>
     <NativePlayerBridge renderable={windowRenderability} focused={windowFocused} />
-    <SpectrumBridge active={spectrumStageActive} />
+    <SpectrumBridge
+      active={spectrumStageActive}
+      reactiveMaterialActive={reactiveMaterialSpectrumActive}
+    />
     <UpdateNotice />
     <div
       aria-hidden={accountOpen ? "true" : undefined}
@@ -803,6 +826,7 @@ export function App() {
             auth={authSnapshot}
             authRecovering={authRecovering}
             active={windowRenderable && windowFocused && !accountOpen && !colorLabOpen}
+            renderable={windowRenderable && !accountOpen && !colorLabOpen}
             colorLabOpen={colorLabOpen}
             colorLabFocusToken={colorLabFocusToken}
             onOpenColorLab={() => openColorLab("rhine")}
@@ -813,6 +837,7 @@ export function App() {
       ) : (
         <NormalMode
           onEnterRhine={handleEnterRhine}
+          accountOpen={accountOpen}
           colorLabOpen={colorLabOpen}
           colorLabFocusToken={colorLabFocusToken}
           onOpenColorLab={() => openColorLab("stage")}

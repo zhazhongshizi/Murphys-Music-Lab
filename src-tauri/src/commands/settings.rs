@@ -199,18 +199,24 @@ pub(crate) async fn settings_set_live_spectrum_enabled(
 #[tauri::command]
 pub(crate) async fn spectrum_set_stage_active(
     active: bool,
+    reactive_material: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), PublicError> {
+    let reactive_material = reactive_material.unwrap_or(false);
     #[cfg(debug_assertions)]
-    eprintln!("[spectrum] stage_active=requested active={active}");
+    eprintln!(
+        "[spectrum] stage_active=requested active={active} reactive_material={reactive_material}"
+    );
     #[cfg(all(windows, not(test)))]
     if let Some(spectrum) = &state.spectrum {
         let spectrum = spectrum.clone();
-        let _ =
-            tauri::async_runtime::spawn_blocking(move || spectrum.set_stage_active(active)).await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            spectrum.set_consumers(active, reactive_material);
+        })
+        .await;
     }
     #[cfg(any(not(windows), test))]
-    let _ = (active, state);
+    let _ = (active, reactive_material, state);
     Ok(())
 }
 

@@ -69,7 +69,7 @@ export function ArchiveSearch({ active, onClose, accessMessage }: { active: bool
     <form className="rhine-search-form" onSubmit={e => { e.preventDefault(); search(input); }}>
       <CatalogSearchInput autoFocus label="搜索歌曲" placeholder="搜索歌曲、歌手或专辑名"
         value={input} onChange={setInput} onSubmit={value => search(value)} active={active} />
-      <button disabled={!input.trim()} type="submit">搜索 ↗</button>
+      <button disabled={!input.trim()} type="submit">搜索 <Icon name="arrow-up-right" size={14} /></button>
     </form>
     <SearchTypeTabs value={type} onChange={next => { generation.current++; setType(next); if(request.query)rememberSearch(request.query,next); setRequest(r => ({ ...r, page: 1 })); }} />
     <ArchiveSearchBody history={<SearchHistory onSelect={entry=>search(entry.query,entry.type)} />}>

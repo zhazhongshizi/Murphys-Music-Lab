@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentTrack, playerActions, usePlayerSelector } from "../player/playerStore";
 import type { Track } from "../player/fixtures";
 import { useOutroPreview } from "../stage/useOutroPreview";
+import { PlayingBars } from "../player/PlayingBars";
 
 interface PreviewContent {
   items: readonly Track[];
@@ -64,7 +65,7 @@ export function DeckOutroPreview() {
         <button type="button" data-up-next={track.id === content.nextId ? "true" : undefined}
           aria-current={track.id === content.currentId ? "true" : undefined}
           onClick={() => playerActions.playTrack(track.id)}>
-          <span className="rhine-deck-preview-number">{track.id === content.currentId ? "♪" : String(content.start + index + 1).padStart(2, "0")}</span>
+          <span className="rhine-deck-preview-number">{track.id === content.currentId ? <PlayingBars /> : String(content.start + index + 1).padStart(2, "0")}</span>
           <span className="rhine-deck-preview-identity"><strong>{track.title}</strong><small>{track.id === content.nextId ? `${content.label} · ` : ""}{track.artist}</small></span>
         </button>
       </li>)}

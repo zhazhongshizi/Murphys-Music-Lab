@@ -1,3 +1,4 @@
+import { APPEARANCE_MODE_OPTIONS } from "./appearanceModes";
 import { parseLyricFontPreferences } from "./lyricFonts";
 import { isValidMaterialId } from "./materials";
 import { DEFAULT_MONET_STYLE, isValidMonetStyle } from "./monetEngine";
@@ -8,6 +9,7 @@ import type {
   Five,
   Hex,
   LyricColorSource,
+  MaterialMotionMode,
   MaterialStrength,
   MonetStyle,
   PresetId,
@@ -16,6 +18,24 @@ import type {
 } from "./types";
 
 export const APPEARANCE_STORAGE_KEY = "qqmusic_appearance_v1";
+
+export const DEFAULT_MATERIAL_MOTION: MaterialMotionMode = "static";
+export const DEFAULT_MATERIAL_SPEED = 1;
+export const MIN_MATERIAL_SPEED = 0.25;
+export const MAX_MATERIAL_SPEED = 2;
+export const DEFAULT_MATERIAL_ENERGY = 0.62;
+
+/**
+ * Maps legacy discrete strength presets to continuous material density percent (0..100).
+ * Chosen so `percent * 0.0025` reproduces exact historical static SVG opacities
+ * (`subtle = 0.065`, `standard = 0.125`, `strong = 0.195`).
+ */
+export const STRENGTH_TO_OPACITY_PERCENT: Record<MaterialStrength, number> = Object.freeze({
+  off: 0,
+  subtle: 26,
+  standard: 50,
+  strong: 78,
+});
 
 export const DEFAULT_APPEARANCE_PREFERENCES: AppearanceV1 = Object.freeze({
   version: 1,
@@ -30,16 +50,60 @@ export const DEFAULT_APPEARANCE_PREFERENCES: AppearanceV1 = Object.freeze({
   immersiveStroke: "existing",
 });
 
-const VALID_MODES = new Set<AppearanceMode>(["native", "fixed", "smart", "monet"]);
+const VALID_MODES = new Set(APPEARANCE_MODE_OPTIONS.map(({ id }) => id));
 
 export function getMonetStyle(prefs: Pick<AppearanceV1, "monetStyle">): MonetStyle {
   return isValidMonetStyle(prefs.monetStyle) ? prefs.monetStyle : DEFAULT_MONET_STYLE;
 }
 const VALID_STAGE_TONES = new Set<StageTonePreference>(["auto", "light", "dark"]);
 const VALID_STRENGTHS = new Set<MaterialStrength>(["off", "subtle", "standard", "strong"]);
+const VALID_MATERIAL_MOTIONS = new Set<MaterialMotionMode>(["static", "flow", "reactive"]);
 const VALID_LYRIC_SOURCES = new Set<LyricColorSource>(["theme", "cover", "fixed"]);
 const VALID_STROKES = new Set<Stroke>(["existing", "solid", "line", "sweep", "wash"]);
 const HEX_6_RE = /^#[0-9A-Fa-f]{6}$/;
+
+function clampNumber(value: number, minVal: number, maxVal: number): number {
+  return Math.max(minVal, Math.min(maxVal, value));
+}
+
+export function strengthFromOpacityPercent(percent: number): MaterialStrength {
+  const clamped = clampNumber(Math.round(percent), 0, 100);
+  if (clamped <= 0) return "off";
+  if (clamped <= 36) return "subtle";
+  if (clamped <= 64) return "standard";
+  return "strong";
+}
+
+export function getMaterialMotion(prefs: Pick<AppearanceV1, "materialMotion">): MaterialMotionMode {
+  return typeof prefs.materialMotion === "string" &&
+    VALID_MATERIAL_MOTIONS.has(prefs.materialMotion as MaterialMotionMode)
+    ? prefs.materialMotion
+    : DEFAULT_MATERIAL_MOTION;
+}
+
+export function getMaterialSpeed(prefs: Pick<AppearanceV1, "materialSpeed">): number {
+  if (typeof prefs.materialSpeed !== "number" || !Number.isFinite(prefs.materialSpeed)) {
+    return DEFAULT_MATERIAL_SPEED;
+  }
+  return Math.round(clampNumber(prefs.materialSpeed, MIN_MATERIAL_SPEED, MAX_MATERIAL_SPEED) * 100) / 100;
+}
+
+export function getMaterialEnergy(prefs: Pick<AppearanceV1, "materialEnergy">): number {
+  if (typeof prefs.materialEnergy !== "number" || !Number.isFinite(prefs.materialEnergy)) {
+    return DEFAULT_MATERIAL_ENERGY;
+  }
+  return Math.round(clampNumber(prefs.materialEnergy, 0, 1) * 100) / 100;
+}
+
+export function getMaterialOpacityPercent(
+  prefs: Pick<AppearanceV1, "strength" | "materialOpacity">,
+): number {
+  if (prefs.strength === "off") return 0;
+  if (typeof prefs.materialOpacity === "number" && Number.isFinite(prefs.materialOpacity)) {
+    return Math.round(clampNumber(prefs.materialOpacity, 0, 100));
+  }
+  return STRENGTH_TO_OPACITY_PERCENT[prefs.strength] ?? STRENGTH_TO_OPACITY_PERCENT.subtle;
+}
 
 function parseFrozenStops(value: unknown, fixedIdValid: boolean): Five | undefined {
   if (!fixedIdValid || !Array.isArray(value) || value.length !== 5) {
@@ -92,10 +156,43 @@ export function parseAppearancePreferences(raw: unknown): AppearanceV1 {
       ? record.material
       : DEFAULT_APPEARANCE_PREFERENCES.material;
 
-  const strength: MaterialStrength =
+  let strength: MaterialStrength =
     typeof record.strength === "string" && VALID_STRENGTHS.has(record.strength as MaterialStrength)
       ? (record.strength as MaterialStrength)
       : DEFAULT_APPEARANCE_PREFERENCES.strength;
+
+  const rawMotion =
+    typeof record.materialMotion === "string" &&
+    VALID_MATERIAL_MOTIONS.has(record.materialMotion as MaterialMotionMode)
+      ? (record.materialMotion as MaterialMotionMode)
+      : DEFAULT_MATERIAL_MOTION;
+  const materialMotion: MaterialMotionMode | undefined =
+    rawMotion !== DEFAULT_MATERIAL_MOTION ? rawMotion : undefined;
+
+  const rawSpeed =
+    typeof record.materialSpeed === "number" && Number.isFinite(record.materialSpeed)
+      ? Math.round(clampNumber(record.materialSpeed, MIN_MATERIAL_SPEED, MAX_MATERIAL_SPEED) * 100) / 100
+      : DEFAULT_MATERIAL_SPEED;
+  const materialSpeed: number | undefined =
+    rawSpeed !== DEFAULT_MATERIAL_SPEED ? rawSpeed : undefined;
+
+  const rawEnergy =
+    typeof record.materialEnergy === "number" && Number.isFinite(record.materialEnergy)
+      ? Math.round(clampNumber(record.materialEnergy, 0, 1) * 100) / 100
+      : DEFAULT_MATERIAL_ENERGY;
+  const materialEnergy: number | undefined =
+    rawEnergy !== DEFAULT_MATERIAL_ENERGY ? rawEnergy : undefined;
+
+  let materialOpacity: number | undefined;
+  if (typeof record.materialOpacity === "number" && Number.isFinite(record.materialOpacity)) {
+    const rounded = Math.round(clampNumber(record.materialOpacity, 0, 100));
+    if (rounded === 0 || strength === "off") {
+      strength = "off";
+      materialOpacity = undefined;
+    } else if (rounded !== STRENGTH_TO_OPACITY_PERCENT[strength]) {
+      materialOpacity = rounded;
+    }
+  }
 
   const lyricSource: LyricColorSource =
     typeof record.lyricSource === "string" && VALID_LYRIC_SOURCES.has(record.lyricSource as LyricColorSource)
@@ -125,6 +222,10 @@ export function parseAppearancePreferences(raw: unknown): AppearanceV1 {
     stageTone,
     material,
     strength,
+    ...(materialMotion ? { materialMotion } : {}),
+    ...(materialSpeed !== undefined ? { materialSpeed } : {}),
+    ...(materialEnergy !== undefined ? { materialEnergy } : {}),
+    ...(materialOpacity !== undefined ? { materialOpacity } : {}),
     lyricSource,
     lyricId,
     stageStroke,

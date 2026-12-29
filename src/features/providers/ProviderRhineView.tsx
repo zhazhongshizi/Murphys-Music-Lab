@@ -334,7 +334,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                 <h1>{activeContainer.title}</h1>
                 <p>{activeContainer.itemCount} 项 · {activeContainer.ownership === "created" ? "自建" : "收藏"}</p>
                 <button type="button" aria-label={id === "bilibili" ? "打开收藏夹" : "打开歌单"} onClick={() => onOpenContainer(activeContainer)}>
-                  抽取档案 · {id === "bilibili" ? "打开收藏夹" : "打开歌单"} ↗
+                  抽取档案 · {id === "bilibili" ? "打开收藏夹" : "打开歌单"} <Icon name="arrow-up-right" size={14} />
                 </button>
               </section>
             </div>
@@ -395,7 +395,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                   onChange={onInputChange}
                   onSubmit={value => onSubmitSearch(value)}
                 />
-                <button type="submit" aria-label="搜索此来源" disabled={!input.trim()}>搜索 ↗</button>
+                <button type="submit" aria-label="搜索此来源" disabled={!input.trim()}>搜索 <Icon name="arrow-up-right" size={14} /></button>
               </form>
             )}
 
@@ -661,7 +661,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                           </div>
                           <span className="rhine-song-actions provider-rhine-actions">
                             <button type="button" className="rhine-action-pill" onClick={() => onOpenEntity(catalogEntityFromProviderArtist(entry.row))}>
-                              查看歌手 ↗
+                              查看歌手 <Icon name="arrow-up-right" size={14} />
                             </button>
                           </span>
                         </>
@@ -676,7 +676,7 @@ export function ProviderRhineView(props: ProviderRhineViewProps) {
                           </div>
                           <span className="rhine-song-actions provider-rhine-actions">
                             <button type="button" className="rhine-action-pill" onClick={() => onOpenEntity(catalogEntityFromProviderAlbum(entry.row))}>
-                              查看专辑 ↗
+                              查看专辑 <Icon name="arrow-up-right" size={14} />
                             </button>
                           </span>
                         </>

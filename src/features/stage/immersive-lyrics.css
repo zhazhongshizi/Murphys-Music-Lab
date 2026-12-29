@@ -19,6 +19,11 @@
   isolation: isolate;
 }
 
+/* Keep the shell's full gradient during the enter and exit fades. */
+.app-shell.app-shell--normal > .immersive-lyrics[data-theme="auto"] {
+  background: inherit;
+}
+
 .app-shell .immersive-lyrics:not([data-closing="true"]) .immersive-lyrics__meta,
 .immersive-lyrics:not([data-closing="true"]) .immersive-lyrics__meta,
 .app-shell .immersive-lyrics:not([data-closing="true"]) .immersive-lyrics__header-right,

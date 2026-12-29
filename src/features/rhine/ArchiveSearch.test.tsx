@@ -10,7 +10,7 @@ const song = { id: "search-song", title: "夜航", artist: "歌手", artists: [{
 const result = { generation: 1, page: 1, hasMore: false, total: 1, items: [song] };
 beforeEach(() => { localStorage.clear(); resetPlayerFixture(); mocks.search.mockResolvedValue(result); mocks.enqueue.mockResolvedValue({}); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.clearAllMocks(); });
-function submit(query: string) { fireEvent.change(screen.getByRole("combobox", { name: "搜索歌曲" }), { target: { value: query } }); fireEvent.click(screen.getByRole("button", { name: "搜索 ↗" })); }
+function submit(query: string) { fireEvent.change(screen.getByRole("combobox", { name: "搜索歌曲" }), { target: { value: query } }); fireEvent.click(screen.getByRole("button", { name: "搜索" })); }
 it("shows login/restoring guidance without querying and resumes only when ready",async()=>{
   const close=()=>{};const view=render(<ArchiveSearch active onClose={close} accessMessage={catalogAccessMessage({state:"signedOut"},false)} />);
   expect(screen.getByRole("status")).toHaveTextContent("请先登录");expect(mocks.search).not.toHaveBeenCalled();

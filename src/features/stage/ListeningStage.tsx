@@ -16,7 +16,6 @@ import {
 } from "../player/playerStore";
 import { PlaybackQualitySelector } from "../player/PlaybackQualitySelector";
 import { SourceBadge } from "../providers/SourceBadge";
-import { isRemotePlayback } from "../../backend/playbackTransport";
 import { SOURCE_LABELS } from "../providers/DesktopProviders";
 import { trackProvider } from "../../contracts/providerIdentity";
 import { MvLyricOffsetControl } from "../player/MvPlaybackSettings";
@@ -147,8 +146,16 @@ export function ListeningStage({
       <MaterialLayer
         materialId={appearance?.resolved.materialId ?? null}
         opacity={appearance?.resolved.materialOpacityStage ?? 0}
+        dynamicOpacity={appearance?.resolved.dynamicMaterialOpacityStage ?? 0}
         tone={appearance?.resolved.materialTone ?? "dark"}
         scene="stage"
+        motion={appearance?.resolved.effectiveMaterialMotion ?? "static"}
+        speed={appearance?.resolved.materialSpeed ?? 1}
+        energy={appearance?.resolved.materialEnergy ?? 0.62}
+        palette={appearance?.resolved.materialPaletteStage}
+        active={windowActive && !appearance?.gameModeActive && !appearance?.reducedMotion}
+        playing={isPlaying}
+        allowSimulatedBeat={false}
       />
       <div
         aria-hidden="true"
@@ -175,14 +182,10 @@ export function ListeningStage({
         <AlbumArtwork track={track} renderable={windowRenderable} />
         <div key={track.id} className="stage__metadata">
           <p className="stage__album">{track.album}</p>
-          {isRemotePlayback() ? (
-            <><h1>{track.title}</h1><SourceBadge track={track} /></>
-          ) : (
-            <div className="stage__track-heading">
-              <h1>{track.title}</h1>
-              <SourceBadge track={track} icon />
-            </div>
-          )}
+          <div className="stage__track-heading">
+            <h1>{track.title}</h1>
+            <SourceBadge track={track} />
+          </div>
           <p><SongArtistLinks track={track} /></p>
         </div>
         <div className="stage__quality" aria-label="播放质量">

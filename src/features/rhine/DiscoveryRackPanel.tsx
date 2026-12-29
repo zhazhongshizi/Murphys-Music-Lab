@@ -49,7 +49,7 @@ function DiscoveryContent({ source = "qqmusic", active, visible = active, accoun
     }}>
     <div className="discovery-rack-heading" ref={header}>
       <header className="discovery-header"><div><p className="rhine-eyebrow">{source==="netease"?"DISCOVERY / NETEASE CLOUD":"DISCOVERY / MUSIC ARCHIVE"}</p><h1>发现音乐</h1></div>
-        <nav aria-label="发现页面导航"><button type="button" onClick={onClose}><Icon name="back" size={16} />返回档案</button>{onDeck&&<button type="button" onClick={onDeck}>进入磁带机 ↗</button>}</nav></header>
+        <nav aria-label="发现页面导航"><button type="button" onClick={onClose}><Icon name="back" size={16} />返回档案</button>{onDeck&&<button type="button" onClick={onDeck}>进入磁带机 <Icon name="arrow-up-right" size={14} /></button>}</nav></header>
       <div hidden={!!entity || !!accessMessage}><DiscoveryTabs source={source} value={kind} includeNewSongs={false} onChange={value=>{const next=value as RecommendationKind;setKind(next);setVisited(v=>v.includes(next)?v:[...v,next]);}} /></div>
     </div>
     {accessMessage && <div className="discovery-rack-state"><p role="status">{accessMessage}</p></div>}
@@ -108,7 +108,7 @@ function RecommendationRack({source,kind,accountKey,active,hidden,top,reduced,on
         {kind!=="playlists"&&<button type="button" className="discovery-bulk-action" disabled={busy||!active||!items.length}
           title={bulkTitle}
           onClick={()=>void all()}><Icon name={kind==="radar"?"play":"cassette-add"} size={14}/>{bulkLabel}</button>}
-        <button type="button" aria-label="刷新推荐" disabled={busy||!active} onClick={()=>{close();refresh();}}>↻ 刷新推荐</button>
+        <button type="button" aria-label="刷新推荐" disabled={busy||!active} onClick={()=>{close();refresh();}}><Icon name="refresh" size={14} /> 刷新推荐</button>
       </div></div>
     <div className="discovery-rack-scroll" ref={scroller} style={{overflowY:selected?"hidden":"auto"}} onScroll={e=>{const phase=e.currentTarget.closest<HTMLElement>("[data-phase]")?.dataset.phase;if(active&&(!phase||phase==="ready"))setScroll(e.currentTarget.scrollTop);}} onClick={e=>{if(selected&&e.target===e.currentTarget)close();}}>
       <div className="discovery-rack-space" role="group" aria-label={`${label}磁带架`} onClick={e=>{if(selected&&e.target===e.currentTarget)close();}}>
@@ -129,7 +129,7 @@ function RecommendationRack({source,kind,accountKey,active,hidden,top,reduced,on
         <div><dt>专辑</dt><dd><AlbumLink track={dossier.item.song} onOpen={onOpen}/></dd></div><div><dt>时长</dt><dd>{entries.find(e=>e.id===dossier.item.id)?.duration??"时长未知"}</dd></div></dl>
         <div className="discovery-dossier-actions"><button className="discovery-primary" disabled={busy||!active||selectedSongUnavailable} onClick={()=>void play()}><Icon name="play" size={16}/>播放</button><div>
           <button disabled={busy||!active||selectedSongUnavailable} onClick={()=>void act(dossier.item.song!,"next")}><Icon name="play-next" size={18}/>下一首播放</button><button aria-label="加入队列" disabled={busy||!active||selectedSongUnavailable} onClick={()=>void act(dossier.item.song!,"enqueue")}>＋ 加入队列</button></div></div></>:
-        <><p>{dossier.item.playlist!.songCount} 首歌曲 · {dossier.item.playlist!.listenCount.toLocaleString()} 次播放</p><p className="discovery-description">{dossier.item.playlist!.description}</p><button className="discovery-primary" onClick={()=>onOpen(dossier.item.playlist!)}>查看歌单 ↗</button></>}
+        <><p>{dossier.item.playlist!.songCount} 首歌曲 · {dossier.item.playlist!.listenCount.toLocaleString()} 次播放</p><p className="discovery-description">{dossier.item.playlist!.description}</p><button className="discovery-primary" onClick={()=>onOpen(dossier.item.playlist!)}>查看歌单 <Icon name="arrow-up-right" size={14} /></button></>}
       <p className="discovery-notice" role="status">{notice}</p>
     </aside>}
     <footer className="discovery-rack-footer">{!selected&&notice&&<p className="discovery-bulk-notice" role="status">{notice}</p>}{!!page?.warningCount&&<span>部分内容暂时不可用，已显示可用推荐。</span>}{page&&(kind!=="guess"||page.hasMore||pageNumber>1)&&<nav className="discovery-pages" aria-label="推荐分页">

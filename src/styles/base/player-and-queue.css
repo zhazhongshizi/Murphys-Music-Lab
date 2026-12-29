@@ -665,11 +665,6 @@ input[type="range"]::-moz-range-thumb {
 .queue-list__info .queue-list__track { width: 100%; padding-bottom: 4px; }
 .queue-list__info > small { display: block; overflow: hidden; margin: 0 4px 9px 33px; color: var(--patina); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
-.queue-list__track > span:last-child {
-  display: grid;
-  min-width: 0;
-}
-
 .queue-list__track strong,
 .queue-list__track small {
   overflow: hidden;

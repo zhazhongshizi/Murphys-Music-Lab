@@ -18,7 +18,7 @@ it("shows the current build, plain release notes, migration locations and return
   expect(await screen.findByText("Debug · 开发测试版本")).toBeInTheDocument();
   expect(screen.getByText("<script>text</script>")).toBeInTheDocument(); expect(document.querySelector("dialog script")).toBeNull();
   fireEvent.click(screen.getByText("升级前的数据位置与迁移说明")); expect(screen.getByText(fixture.applicationData)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "打开此版本发行页 ↗" })); await waitFor(() => expect(api).toHaveBeenCalledWith({ action: "openRelease" }));
+  fireEvent.click(screen.getByRole("button", { name: "打开此版本发行页" })); await waitFor(() => expect(api).toHaveBeenCalledWith({ action: "openRelease" }));
   fireEvent.click(screen.getByRole("button", { name: "关闭更新设置" })); expect(screen.queryByRole("dialog")).toBeNull(); expect(trigger).toHaveFocus();
 });
 it("keeps a failed preference write unchecked and recovers from an offline manual check", async () => {

@@ -95,6 +95,34 @@ fn finite_audio(value: f32) -> f32 {
     }
 }
 
+/// Pure consumer demand state shared between the experimental stage spectrum
+/// bar (`bar_setting_enabled && stage_bar_active`) and music-reactive dynamic
+/// materials (`reactive_material_active`, independent of the bar setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpectrumConsumerState {
+    pub(crate) bar_setting_enabled: bool,
+    pub(crate) stage_bar_active: bool,
+    pub(crate) reactive_material_active: bool,
+}
+
+impl SpectrumConsumerState {
+    pub(crate) const fn new(bar_setting_enabled: bool) -> Self {
+        Self {
+            bar_setting_enabled,
+            stage_bar_active: false,
+            reactive_material_active: false,
+        }
+    }
+
+    pub(crate) const fn should_run(self) -> bool {
+        (self.bar_setting_enabled && self.stage_bar_active) || self.reactive_material_active
+    }
+
+    pub(crate) const fn should_activate_capture(self) -> bool {
+        self.bar_setting_enabled || self.reactive_material_active
+    }
+}
+
 /// Public spectrum lifecycle states used by the wire DTO.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -779,5 +807,35 @@ mod tests {
         assert!(
             serde_json::from_value::<SpectrumFrame>(serde_json::Value::Object(object)).is_err()
         );
+    }
+
+    #[test]
+    fn consumer_state_runs_reactive_material_independently_without_mutating_bar_setting() {
+        let mut state = SpectrumConsumerState::new(false);
+        assert!(!state.should_run());
+        assert!(!state.should_activate_capture());
+
+        // Stage bar demand alone stays off when the experimental bar setting is off.
+        state.stage_bar_active = true;
+        assert!(!state.should_run());
+        assert!(!state.should_activate_capture());
+
+        // Reactive material runs independently without altering bar_setting_enabled.
+        state.stage_bar_active = false;
+        state.reactive_material_active = true;
+        assert!(!state.bar_setting_enabled);
+        assert!(state.should_run());
+        assert!(state.should_activate_capture());
+
+        // Both active share one pipeline; disabling bar setting keeps reactive material running.
+        state.bar_setting_enabled = true;
+        state.stage_bar_active = true;
+        assert!(state.should_run());
+        state.bar_setting_enabled = false;
+        assert!(state.should_run());
+
+        // Clearing reactive material stops the pipeline when bar setting is off.
+        state.reactive_material_active = false;
+        assert!(!state.should_run());
     }
 }

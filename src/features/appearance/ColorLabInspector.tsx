@@ -1,6 +1,16 @@
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import type { SystemFontFamily, SystemFontsResult } from "../../backend/systemFontsAdapter";
-import { getMonetStyle } from "./appearancePreferences";
+import { APPEARANCE_MODE_OPTIONS } from "./appearanceModes";
+import {
+  getMaterialEnergy,
+  getMaterialMotion,
+  getMaterialOpacityPercent,
+  getMaterialSpeed,
+  getMonetStyle,
+  MAX_MATERIAL_SPEED,
+  MIN_MATERIAL_SPEED,
+  strengthFromOpacityPercent,
+} from "./appearancePreferences";
 import {
   ColorLabFontSection,
   type FontInstallNotice,
@@ -12,18 +22,20 @@ import { getMonetStyleMeta, MONET_STYLE_OPTIONS } from "./monetEngine";
 import { APPEARANCE_PRESETS, getPresetById } from "./presets";
 import type { ResolvedAppearance } from "./resolveAppearance";
 import type {
-  AppearanceMode,
   AppearancePreset,
   AppearanceV1,
   Five,
   LyricColorSource,
   LyricFontPreferences,
   MaterialId,
+  MaterialMotionMode,
   MaterialStrength,
   PresetId,
   StageTonePreference,
   Stroke,
 } from "./types";
+
+export type ColorLabPreviewSignalMode = "none" | "simulated" | "live" | "starting" | "degraded";
 
 export interface ColorLabInspectorProps {
   readonly draft: AppearanceV1;
@@ -34,6 +46,9 @@ export interface ColorLabInspectorProps {
   readonly hoveredPreset: AppearancePreset | null;
   readonly comparingOriginal: boolean;
   readonly displayStops: Five;
+  readonly gameModeActive?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly previewSignalMode?: ColorLabPreviewSignalMode;
   readonly inert?: boolean;
   readonly fontsResult: SystemFontsResult;
   readonly fontsLoading: boolean;
@@ -55,18 +70,17 @@ export interface ColorLabInspectorProps {
   readonly onPinMatched: () => void;
 }
 
-const MODE_OPTIONS: readonly { readonly id: AppearanceMode; readonly label: string }[] = [
-  { id: "native", label: "原生" },
-  { id: "fixed", label: "自选" },
-  { id: "smart", label: "智能" },
-  { id: "monet", label: "莫奈" },
-];
-
 const STRENGTH_OPTIONS: readonly { readonly id: MaterialStrength; readonly label: string }[] = [
   { id: "off", label: "关闭" },
   { id: "subtle", label: "轻微" },
   { id: "standard", label: "标准" },
   { id: "strong", label: "明显" },
+];
+
+const MATERIAL_MOTION_OPTIONS: readonly { readonly id: MaterialMotionMode; readonly label: string }[] = [
+  { id: "static", label: "静态" },
+  { id: "flow", label: "流动" },
+  { id: "reactive", label: "音乐律动" },
 ];
 
 const TONE_OPTIONS: readonly { readonly id: StageTonePreference; readonly label: string }[] = [
@@ -98,6 +112,9 @@ export function ColorLabInspector({
   hoveredPreset,
   comparingOriginal,
   displayStops,
+  gameModeActive = false,
+  reducedMotion = false,
+  previewSignalMode = "none",
   inert = false,
   fontsResult,
   fontsLoading,
@@ -119,6 +136,10 @@ export function ColorLabInspector({
   const modeName = `${uid}-mode`;
   const monetStyleName = `${uid}-monet-style`;
   const strengthName = `${uid}-strength`;
+  const motionName = `${uid}-material-motion`;
+  const speedId = `${uid}-material-speed`;
+  const energyId = `${uid}-material-energy`;
+  const opacityId = `${uid}-material-opacity`;
   const toneName = `${uid}-tone`;
   const lyricSourceName = `${uid}-lyric-source`;
   const materialId = `${uid}-material`;
@@ -134,6 +155,17 @@ export function ColorLabInspector({
   const activeMonetStyle = getMonetStyle(draft);
   const lyricPreset = getPresetById(draft.lyricId);
   const activeMaterial = resolved.materialId ? getMaterialById(resolved.materialId) : null;
+  const draftMotion = getMaterialMotion(draft);
+  const draftSpeed = getMaterialSpeed(draft);
+  const draftEnergy = getMaterialEnergy(draft);
+  const draftOpacityPercent = getMaterialOpacityPercent(draft);
+  const materialDisabled = draft.strength === "off" || draftOpacityPercent <= 0;
+  const dynamicSlidersDisabled = materialDisabled || draftMotion === "static";
+  const speedPercent = Math.round(draftSpeed * 100);
+  const speedFillPct = Math.round(
+    ((draftSpeed - MIN_MATERIAL_SPEED) / (MAX_MATERIAL_SPEED - MIN_MATERIAL_SPEED)) * 100,
+  );
+  const energyPercent = Math.round(draftEnergy * 100);
 
   const specimenIndex = displayPreset
     ? `${displayPreset.id} / 20`
@@ -183,7 +215,7 @@ export function ColorLabInspector({
       : scene === "rhine"
         ? "莱茵模式始终保留浅色档案纸面"
         : scene === "immersive"
-          ? "作用于标准舞台；沉浸明暗请在预览栏切换"
+          ? "沉浸色调选「自动」时跟随标准舞台，可在预览栏切换"
           : null;
 
   return (
@@ -198,7 +230,7 @@ export function ColorLabInspector({
         <fieldset className="color-lab__group">
           <legend className="color-lab__label">界面配色来源</legend>
           <div className="color-lab-seg color-lab-seg--4">
-            {MODE_OPTIONS.map((option) => {
+            {APPEARANCE_MODE_OPTIONS.map((option) => {
               const checked = draft.mode === option.id;
               return (
                 <label key={option.id} className="color-lab-seg__item" data-checked={checked ? "true" : "false"}>
@@ -360,7 +392,12 @@ export function ColorLabInspector({
                     name={strengthName}
                     value={option.id}
                     checked={checked}
-                    onChange={() => onUpdateDraft((prev) => ({ ...prev, strength: option.id }))}
+                    onChange={() =>
+                      onUpdateDraft((prev) => {
+                        const { materialOpacity: _drop, ...rest } = prev;
+                        return { ...rest, strength: option.id };
+                      })
+                    }
                   />
                   <span>{option.label}</span>
                 </label>
@@ -368,6 +405,168 @@ export function ColorLabInspector({
             })}
           </div>
         </fieldset>
+
+        {/* 4B. Dynamic Material Motion & Fine Controls */}
+        <fieldset className="color-lab__group" disabled={materialDisabled}>
+          <legend className="color-lab__label">动态效果</legend>
+          <div className="color-lab-seg color-lab-seg--3">
+            {MATERIAL_MOTION_OPTIONS.map((option) => {
+              const checked = draftMotion === option.id;
+              return (
+                <label
+                  key={option.id}
+                  className="color-lab-seg__item"
+                  data-checked={checked ? "true" : "false"}
+                  data-disabled={materialDisabled ? "true" : undefined}
+                >
+                  <input
+                    type="radio"
+                    name={motionName}
+                    value={option.id}
+                    checked={checked}
+                    disabled={materialDisabled}
+                    onChange={() =>
+                      onUpdateDraft((prev) => {
+                        if (option.id === "static") {
+                          const { materialMotion: _drop, ...rest } = prev;
+                          return rest;
+                        }
+                        return { ...prev, materialMotion: option.id };
+                      })
+                    }
+                  />
+                  <span>{option.label}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div className="color-lab__sliders">
+          <div className="color-lab-slider" data-disabled={dynamicSlidersDisabled ? "true" : undefined}>
+            <label className="color-lab-slider__label" htmlFor={speedId}>
+              运动速度
+            </label>
+            <input
+              id={speedId}
+              className="color-lab-slider__input"
+              type="range"
+              min={25}
+              max={200}
+              step={5}
+              disabled={dynamicSlidersDisabled}
+              value={speedPercent}
+              aria-valuetext={`${draftSpeed.toFixed(2)}×`}
+              style={{ "--range-progress": `${speedFillPct}%` } as CSSProperties}
+              onChange={(event) => {
+                const nextSpeed = Math.round(Number(event.target.value)) / 100;
+                onUpdateDraft((prev) => ({ ...prev, materialSpeed: nextSpeed }));
+              }}
+            />
+            <span className="color-lab-slider__value" aria-hidden="true">
+              {draftSpeed.toFixed(2)}×
+            </span>
+          </div>
+
+          <div className="color-lab-slider" data-disabled={dynamicSlidersDisabled ? "true" : undefined}>
+            <label className="color-lab-slider__label" htmlFor={energyId}>
+              动态强度
+            </label>
+            <input
+              id={energyId}
+              className="color-lab-slider__input"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              disabled={dynamicSlidersDisabled}
+              value={energyPercent}
+              aria-valuetext={`${energyPercent}%`}
+              style={{ "--range-progress": `${energyPercent}%` } as CSSProperties}
+              onChange={(event) => {
+                const nextEnergy = Math.round(Number(event.target.value)) / 100;
+                onUpdateDraft((prev) => ({ ...prev, materialEnergy: nextEnergy }));
+              }}
+            />
+            <span className="color-lab-slider__value" aria-hidden="true">
+              {energyPercent}%
+            </span>
+          </div>
+
+          <div className="color-lab-slider">
+            <label className="color-lab-slider__label" htmlFor={opacityId}>
+              材质浓度
+            </label>
+            <input
+              id={opacityId}
+              className="color-lab-slider__input"
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={draftOpacityPercent}
+              aria-valuetext={`${draftOpacityPercent}%`}
+              style={{ "--range-progress": `${draftOpacityPercent}%` } as CSSProperties}
+              onChange={(event) => {
+                const pct = Math.max(0, Math.min(100, Math.round(Number(event.target.value))));
+                onUpdateDraft((prev) => {
+                  if (pct === 0) {
+                    const { materialOpacity: _drop, ...rest } = prev;
+                    return { ...rest, strength: "off" };
+                  }
+                  return {
+                    ...prev,
+                    strength: strengthFromOpacityPercent(pct),
+                    materialOpacity: pct,
+                  };
+                });
+              }}
+            />
+            <span className="color-lab-slider__value" aria-hidden="true">
+              {draftOpacityPercent}%
+            </span>
+          </div>
+        </div>
+
+        <p className="color-lab__motion-explain">
+          {materialDisabled ? (
+            "纹理已关闭，不渲染材质层。"
+          ) : !activeMaterial ? (
+            "当前配色未附加材质；选择具体材质或切换到自选 / 智能 / 莫奈色卡后生效。"
+          ) : draftMotion === "reactive" ? (
+            <>
+              <strong>律动映射</strong> {activeMaterial.reactiveTip}
+            </>
+          ) : draftMotion === "flow" ? (
+            "材质按自身节奏缓慢变化，音乐音量不会改变纹理。"
+          ) : (
+            "使用播放器原版静态 SVG 纹理，可调节纹理强度与材质浓度。"
+          )}
+        </p>
+
+        {!materialDisabled && activeMaterial && draftMotion !== "static" && (gameModeActive || reducedMotion) ? (
+          <p className="color-lab__hint">
+            {reducedMotion
+              ? "系统已开启减少动态，材质保持静态。"
+              : "游戏模式已暂停材质动效，关闭后按原设置恢复。"}
+          </p>
+        ) : !materialDisabled && activeMaterial && draftMotion === "reactive" && previewSignalMode === "simulated" ? (
+          <p className="color-lab__hint">
+            无本机播放时预览使用 86 BPM 模拟节拍；正式播放仅使用本机实时频谱，绝不伪造节拍。
+          </p>
+        ) : !materialDisabled && activeMaterial && draftMotion === "reactive" && previewSignalMode === "live" ? (
+          <p className="color-lab__hint">
+            当前预览由本机播放实时频谱驱动。
+          </p>
+        ) : !materialDisabled && activeMaterial && draftMotion === "reactive" && previewSignalMode === "starting" ? (
+          <p className="color-lab__hint">
+            正在连接本机播放频谱通道…
+          </p>
+        ) : !materialDisabled && activeMaterial && draftMotion === "reactive" && previewSignalMode === "degraded" ? (
+          <p className="color-lab__hint">
+            当前环境暂无可用实时频谱，已降级为自然流动（不伪造节拍）。
+          </p>
+        ) : null}
 
         {/* 5. Screen Tone */}
         <fieldset className="color-lab__group" disabled={toneDisabled}>

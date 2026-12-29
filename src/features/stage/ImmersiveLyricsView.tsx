@@ -233,6 +233,10 @@ export function ImmersiveLyricsView({
       appearance?.committed.stageTone,
       appearance?.committed.material,
       appearance?.committed.strength,
+      appearance?.committed.materialMotion,
+      appearance?.committed.materialSpeed,
+      appearance?.committed.materialEnergy,
+      appearance?.committed.materialOpacity,
       appearance?.committed.lyricSource,
       appearance?.committed.lyricId,
       appearance?.committed.stageStroke,
@@ -322,6 +326,7 @@ export function ImmersiveLyricsView({
       <main
         aria-hidden={closing || undefined}
         className="immersive-lyrics immersive-lyrics--empty"
+        data-theme={theme}
         data-closing={closing ? "true" : undefined}
         data-tone={effectiveTone}
         id={closing ? undefined : "main-content"}
@@ -363,6 +368,7 @@ export function ImmersiveLyricsView({
       aria-hidden={closing || undefined}
       aria-label="沉浸流光歌词"
       className="immersive-lyrics"
+      data-theme={theme}
       data-closing={closing ? "true" : undefined}
       data-playing={isPlaying}
       data-tone={effectiveTone}
@@ -372,12 +378,6 @@ export function ImmersiveLyricsView({
       style={lyricFlowStyle}
     >
       <div aria-hidden="true" className="immersive-lyrics__ambient">
-        <MaterialLayer
-          materialId={immersiveAppearance?.materialId ?? null}
-          opacity={immersiveAppearance?.materialOpacityImmersive ?? 0}
-          tone={effectiveTone}
-          scene="immersive"
-        />
         <CachedGlow
           kind={effectiveTone === "light" ? "immersive-light" : "immersive-dark"}
           paletteKey={effectiveGlowKey}
@@ -388,6 +388,20 @@ export function ImmersiveLyricsView({
           vibrantColor={effectiveGlowColors.vibrant}
           ambientColor={effectiveGlowColors.ambient}
           topColor={effectiveGlowColors.top}
+        />
+        <MaterialLayer
+          materialId={immersiveAppearance?.materialId ?? null}
+          opacity={immersiveAppearance?.materialOpacityImmersive ?? 0}
+          dynamicOpacity={immersiveAppearance?.dynamicMaterialOpacityImmersive ?? 0}
+          tone={effectiveTone}
+          scene="immersive"
+          motion={immersiveAppearance?.effectiveMaterialMotion ?? "static"}
+          speed={immersiveAppearance?.materialSpeed ?? 1}
+          energy={immersiveAppearance?.materialEnergy ?? 0.62}
+          palette={immersiveAppearance?.materialPaletteImmersive}
+          active={windowActive && !closing && !gameModeActive && !appearance?.reducedMotion}
+          playing={isPlaying}
+          allowSimulatedBeat={false}
         />
       </div>
 
@@ -518,7 +532,7 @@ export function ImmersiveLyricsView({
               </button>
             </Tooltip>
 
-            <Tooltip content={`流光色调：${THEME_LABELS[theme]}（点击切换浅色 / 深色 / 跟随封面）`}>
+            <Tooltip content={`流光色调：${THEME_LABELS[theme]}（浅色 / 深色 / 自动跟随普通舞台）`}>
               <button
                 type="button"
                 className="immersive-pill immersive-pill--wide"

@@ -198,6 +198,7 @@ export default function RhineMode({
   auth,
   authRecovering,
   active,
+  renderable,
   colorLabOpen = false,
   colorLabFocusToken = 0,
   onOpenColorLab,
@@ -207,6 +208,7 @@ export default function RhineMode({
   auth: AuthSnapshot;
   authRecovering: boolean;
   active: boolean;
+  renderable?: boolean;
   colorLabOpen?: boolean;
   colorLabFocusToken?: number;
   onOpenColorLab?: () => void;
@@ -381,6 +383,13 @@ export default function RhineMode({
   const navigation = settingsOpen ? "settings" : localPage ?? (search ? "search" : kind);
   const showSourceNavigation = !deck && !lyrics && !settingsOpen && !artistNavigation.artist && !localPage && !discoveryClosing;
   const isLocalDetailPage = localPage === "memories" || localPage === "collection" || localPage === "statistics";
+  const rhineMaterialActive =
+    (renderable ?? active) &&
+    !booting &&
+    !colorLabOpen &&
+    !settings.superPerformance &&
+    !appearance?.gameModeActive &&
+    !appearance?.reducedMotion;
   return <ArtistNavigationContext.Provider value={artist => { setSettingsOpen(false); setQueue(false); artistNavigation.openArtist(artist); }}><div className="rhine-mode" aria-hidden={colorLabOpen ? "true" : undefined} inert={colorLabOpen || undefined} data-renderer={settings.renderer} data-local-page={isLocalDetailPage ? "true" : undefined} style={appearance?.resolved.rhineStyle}>
     {booting && <RhineBoot active={active} onComplete={() => setBooting(false)} />}
     <header className="rhine-header" data-tauri-drag-region inert={booting}>
@@ -406,8 +415,16 @@ export default function RhineMode({
       <MaterialLayer
         materialId={appearance?.resolved.materialId ?? null}
         opacity={appearance?.resolved.materialOpacityRhine ?? 0}
+        dynamicOpacity={appearance?.resolved.dynamicMaterialOpacityRhine ?? 0}
         tone="light"
         scene="rhine"
+        motion={appearance?.resolved.effectiveMaterialMotion ?? "static"}
+        speed={appearance?.resolved.materialSpeed ?? 1}
+        energy={appearance?.resolved.materialEnergy ?? 0.62}
+        palette={appearance?.resolved.materialPaletteRhine}
+        active={rhineMaterialActive}
+        playing={playing}
+        allowSimulatedBeat={false}
       />
       <ArtistNavigationContent rhine artist={artistNavigation.artist} onBack={artistNavigation.closeArtist}>
       <div className="rhine-shared-stage" hidden={!!localPage && localPage !== "discover"}>
@@ -421,7 +438,7 @@ export default function RhineMode({
         onSceneChange={setDiscoveryData} onClose={closeDiscovery} onDeck={discoveryToDeck}
         motionDisabled={settings.superPerformance || (playing && (settings.disableCassetteMotionWhilePlaying || settings.reduceCassetteMotionWhilePlaying))} /></Suspense>}
       {localPage === "local" ? <Suspense fallback={<p role="status">正在载入本地音乐磁带…</p>}><LocalMusicLibrary rhine={{ component: LocalMusicArchive, renderer: settings.renderer, frameLimit: settings.frameLimit, spatialUpscaling: settings.spatialUpscaling, active: active && !booting && !artistNavigation.artist, quality: settings.quality, superPerformance: settings.superPerformance, onBack: () => goArchive(kind), onDeck: () => { setLocalPage(null); setSearch(false); setLyrics(false); setQueue(false); setDeck(true); } }} /></Suspense> : localPage === "history" ? <Suspense fallback={<p role="status">正在载入最近播放磁带…</p>}><HistoryArchive renderer={settings.renderer} frameLimit={settings.frameLimit} spatialUpscaling={settings.spatialUpscaling} active={active && !booting && !artistNavigation.artist} quality={settings.quality} superPerformance={settings.superPerformance} onBack={() => goArchive(kind)} onDeck={() => { setLocalPage(null); setSearch(false); setLyrics(false); setQueue(false); setDeck(true); }} /></Suspense> : localPage && localPage !== "discover" ? <section key={localPage} className="rhine-local-page">
-        <div className="rhine-local-page-actions"><button onClick={() => setLocalPage(null)}><Icon name="back" size={16} />返回档案</button><span className="rhine-local-coordinate" aria-hidden="true">ARCHIVE MODULE / {localPage === "memories" ? "MEMORY TAPES" : localPage === "collection" ? "COLLECTION" : "LISTENING DATA"}</span><button onClick={() => { closeSettings(); setLocalPage(null); setQueue(false); setDeck(true); }}>进入磁带机 ↗</button></div>
+        <div className="rhine-local-page-actions"><button onClick={() => setLocalPage(null)}><Icon name="back" size={16} />返回档案</button><span className="rhine-local-coordinate" aria-hidden="true">ARCHIVE MODULE / {localPage === "memories" ? "MEMORY TAPES" : localPage === "collection" ? "COLLECTION" : "LISTENING DATA"}</span><button onClick={() => { closeSettings(); setLocalPage(null); setQueue(false); setDeck(true); }}>进入磁带机 <Icon name="arrow-up-right" size={14} /></button></div>
         <div className="rhine-local-page-content"><Suspense fallback={<p role="status">正在打开…</p>}>{localPage === "collection" ? <PersonalLibrary /> : localPage === "memories" ? <MemoryTapeArchive settings={settings} active={active && !booting && !artistNavigation.artist} /> : <ListeningStatistics />}</Suspense></div>
       </section> : !localPage && !discoveryClosing ? <>
       <div className="rhine-index"><span>{deck ? "TAPE TRANSPORT" : "COLLECTION"} / {String((deck ? trackIndex : stageSelected) + 1).padStart(2, "0")}</span><i /><span>{deck ? "ANALOG FORM / DIGITAL SOUND" : "音乐，由此展开"}</span></div>
@@ -442,7 +459,7 @@ export default function RhineMode({
       ) : !providerSource ? (
         <>
           {!search && (authRecovering || loading ? <p className="rhine-empty" role="status">正在读取音乐档案…</p> : auth.state !== "authenticated" ? <div className="rhine-empty"><h2>登录后访问你的音乐档案</h2><button onClick={onAccount}>打开账号</button></div> : error ? <div className="rhine-empty" role="alert">歌单读取失败 <button onClick={() => setRetry(r => r + 1)}>重试</button></div> : !items.length ? <p className="rhine-empty">这里还没有{kind === "created" ? "创建" : "收藏"}的歌单</p> : null)}
-          <div hidden={search || deck || lyrics || queue} className="rhine-browse-content">{detail && playlist ? <PlaylistDetail key={`${auth.state}:${accountId}:${playlist.id}`} playlist={playlist} accountKey={`${auth.state}:${accountId}`} allowRemoval={!authRecovering && auth.state === "authenticated"} onSongsRemoved={count => setCatalog(current => current ? { ...current, items: current.items.map(item => item.id === playlist.id ? { ...item, songCount: Math.max(0, item.songCount - count) } : item) } : current)} onBack={() => setDetail(false)} onPlayback={() => setDeck(true)} /> : playlist ? <section className="rhine-selection"><p className="rhine-eyebrow">PLAYLIST / {String(selected + 1).padStart(2, "0")} · ID {playlist.id}</p><h1>{playlist.title}</h1><p>{playlist.songCount} 首歌曲</p><button onClick={() => setDetail(true)}>抽取档案 · 打开歌单 ↗</button></section> : null}</div>
+          <div hidden={search || deck || lyrics || queue} className="rhine-browse-content">{detail && playlist ? <PlaylistDetail key={`${auth.state}:${accountId}:${playlist.id}`} playlist={playlist} accountKey={`${auth.state}:${accountId}`} allowRemoval={!authRecovering && auth.state === "authenticated"} onSongsRemoved={count => setCatalog(current => current ? { ...current, items: current.items.map(item => item.id === playlist.id ? { ...item, songCount: Math.max(0, item.songCount - count) } : item) } : current)} onBack={() => setDetail(false)} onPlayback={() => setDeck(true)} /> : playlist ? <section className="rhine-selection"><p className="rhine-eyebrow">PLAYLIST / {String(selected + 1).padStart(2, "0")} · ID {playlist.id}</p><h1>{playlist.title}</h1><p>{playlist.songCount} 首歌曲</p><button onClick={() => setDetail(true)}>抽取档案 · 打开歌单 <Icon name="arrow-up-right" size={14} /></button></section> : null}</div>
           {search && <ArchiveSearch key={accountId ?? "guest"} active={!deck && !lyrics && !settingsOpen} accessMessage={onlineAccessMessage} onClose={() => setSearch(false)} />}
         </>
       ) : null}

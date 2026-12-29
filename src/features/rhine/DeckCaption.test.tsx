@@ -9,14 +9,15 @@ it("快速切歌丢弃更早文字并清理离场副本", () => {
   vi.useFakeTimers();
   const { container, rerender } = render(<DeckCaption track={song("1")} direction={() => 1} />);
   rerender(<DeckCaption track={song("2")} direction={() => 1} />);
-  expect(container.querySelector('[aria-hidden="true"]')).toHaveTextContent("歌曲 1");
+  expect(container.querySelector('.rhine-caption-out[aria-hidden="true"]')).toHaveTextContent("歌曲 1");
   act(() => { vi.advanceTimersByTime(100); });
   rerender(<DeckCaption track={song("3")} direction={() => -1} />);
   expect(container).not.toHaveTextContent("歌曲 1");
-  expect(container.querySelector('[aria-hidden="true"]')).toHaveTextContent("歌曲 2");
+  expect(container.querySelector('.rhine-caption-out[aria-hidden="true"]')).toHaveTextContent("歌曲 2");
   expect(container.querySelector('.rhine-caption-in')).toHaveTextContent("歌曲 3");
   act(() => { vi.advanceTimersByTime(340); });
-  expect(container.querySelector('[aria-hidden="true"]')).toBeNull();
+  expect(container.querySelector('.rhine-caption-out')).toBeNull();
+  expect(container.querySelector('h1 [aria-label="曲目来源：QQ 音乐"] svg')).toBeInTheDocument();
   expect(container).toHaveTextContent("歌曲 3");
 });
 

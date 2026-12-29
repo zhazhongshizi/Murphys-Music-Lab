@@ -4,4 +4,7 @@
 .playback-history .catalog-table th:first-child { width: 35%; }
 .playback-history .catalog-table td { overflow-wrap: anywhere; white-space: normal; }
 .playback-history .catalog-table th:last-child { width: 72px; }
+.playback-history__title { display: flex; align-items: center; gap: 6px; padding-inline-end: 12px; }
+.playback-history__title > span:first-child { min-width: 0; }
+.playback-history__title .provider-icon { width: 16px; height: 16px; }
 .playback-history__pages { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 16px; }

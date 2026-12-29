@@ -52,7 +52,17 @@ export type MonetStyle = "tonal-spot" | "vibrant" | "expressive";
 export type MonetGrayGuardMode = "none" | "neutral" | "monochrome";
 export type StageTonePreference = "auto" | "light" | "dark";
 export type MaterialStrength = "off" | "subtle" | "standard" | "strong";
+export type MaterialMotionMode = "static" | "flow" | "reactive";
 export type LyricColorSource = "theme" | "cover" | "fixed";
+
+export interface MaterialDynamicPalette {
+  readonly ink: Hex;
+  readonly backdrop: Hex;
+  readonly glowPrimary: Hex;
+  readonly glowVibrant: Hex;
+  readonly glowAmbient: Hex;
+  readonly glowTop: Hex;
+}
 
 export interface HctTriple {
   readonly h: number;
@@ -101,6 +111,7 @@ export interface MaterialSpec {
   readonly tileSize: number;
   readonly category: "lines" | "screen" | "grain" | "glyph" | "glass";
   readonly densityFactor: number;
+  readonly reactiveTip: string;
 }
 
 export type LyricFontValue = string | null;
@@ -126,6 +137,10 @@ export interface AppearanceV1 {
   readonly stageTone: StageTonePreference;
   readonly material: "preset" | MaterialId;
   readonly strength: MaterialStrength;
+  readonly materialMotion?: MaterialMotionMode;
+  readonly materialSpeed?: number;
+  readonly materialEnergy?: number;
+  readonly materialOpacity?: number;
   readonly lyricSource: LyricColorSource;
   readonly lyricId: PresetId;
   readonly stageStroke: Stroke;

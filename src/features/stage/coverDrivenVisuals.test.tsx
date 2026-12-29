@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -62,6 +62,7 @@ vi.mock("../../backend/windowAdapter", async () => {
 
 import { App } from "../../app/App";
 import { beginPlaybackSession } from "../../backend/playbackTransport";
+import { APPEARANCE_STORAGE_KEY } from "../appearance/appearancePreferences";
 import type { PlaybackSessionSnapshot } from "../../contracts/queue";
 import { publishGameModeEnabled } from "../player/gameModeState";
 import { playerActions, resetPlayerFixture } from "../player/playerStore";
@@ -801,6 +802,70 @@ describe("主窗口可见性调度与共享封面生命周期集成", () => {
     expect(harness.counts.glowPutImageDataField).toBeLessThanOrEqual(2);
     expect(appShell.style.getPropertyValue("--cover-primary")).toBe(NATIVE_COVER_SPECS["vis-cover-c"]!.primaryRgb);
   });
+
+  it("设置中开关游戏模式只暂停动效，智能配色继续随封面变化，色彩实验室与存储保持智能", async () => {
+    const harness = setupNativeVisualHarness({ initialRenderable: true, initialFocused: true });
+    const invoke = testHooks.invoke!;
+    const proto = HTMLDialogElement.prototype;
+    const { showModal, close } = proto;
+    proto.showModal = function () { this.setAttribute("open", ""); };
+    proto.close = function () { this.removeAttribute("open"); };
+    harnessCleanup = () => {
+      Object.assign(proto, { showModal, close });
+      harness.cleanup();
+    };
+    let gameModeEnabled = false;
+    testHooks.invoke = async (command, payload) => {
+      if (command !== "media_cache_control") return invoke(command, payload);
+      const request = payload?.request as { action: string; enabled: boolean };
+      if (request.action === "configureGameMode") gameModeEnabled = request.enabled;
+      return { enabled: true, preloadEnabled: true, available: true, usedBytes: 0, limitMib: 512,
+        gameModeEnabled, gameModeLimitKbPerSec: 64 };
+    };
+    const saved = JSON.stringify({ version: 1, mode: "smart", materialMotion: "reactive" });
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, saved);
+    playerActions.applyAuthoritativeSession(makeNativeSession(0, 1));
+    const { container } = render(<App />);
+    const settle = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(400); }); };
+    await settle();
+    const shell = container.querySelector<HTMLElement>(".app-shell")!;
+    const primary = () => shell.style.getPropertyValue("--cover-primary");
+    const colorA = primary();
+    const toggle = async (enabled: boolean) => {
+      if (!screen.queryByRole("menuitem", { name: "游戏模式" })) {
+        fireEvent.click(screen.getByRole("button", { name: "设置" }));
+      }
+      fireEvent.click(screen.getByRole("menuitem", { name: "游戏模式" }));
+      await settle();
+      const dialog = screen.getByRole("dialog", { name: "游戏模式" });
+      fireEvent.click(within(dialog).getByRole("checkbox", { name: "启用游戏模式" }));
+      await settle();
+      expect(gameModeEnabled).toBe(enabled);
+      expect(dialog).toHaveTextContent("智能配色 · 随封面变化");
+      if (enabled) expect(dialog).toHaveTextContent("游戏模式已暂停背景和歌词动效");
+      fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+      expect(container.querySelector(".album-material-layer--stage")).toHaveAttribute(
+        "data-material-motion", enabled ? "static" : "reactive",
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: /色彩与材质/ }));
+      await settle();
+      const lab = screen.getByRole("region", { name: "色彩实验室" });
+      expect(within(lab).getByRole("radio", { name: "智能" })).toBeChecked();
+      expect(within(lab).getByRole("radio", { name: "自选" })).not.toBeChecked();
+      expect(within(lab).getByRole("radio", { name: "音乐律动" })).toBeChecked();
+      fireEvent.click(within(lab).getByRole("button", { name: "取消" }));
+      await settle();
+      expect(localStorage.getItem(APPEARANCE_STORAGE_KEY)).toBe(saved);
+    };
+    await toggle(true);
+    expect(primary()).toBe(colorA);
+    act(() => { playerActions.applyAuthoritativeSession(makeNativeSession(1, 2)); });
+    await settle();
+    const colorB = primary();
+    expect(colorB).not.toBe(colorA);
+    await toggle(false);
+    expect(primary()).toBe(colorB);
+  }, 30_000);
 
   it("(e) 在沉浸歌词视图中隐藏切歌后恢复，直接渲染最新曲目 C 的封面、配色与沉浸光场", async () => {
     const harness = setupNativeVisualHarness({ initialRenderable: true, initialFocused: true });

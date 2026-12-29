@@ -144,7 +144,7 @@ describe.each(["default", "rhine"] as const)("%s full provider desktop", variant
     await open(variant, "bilibili");
     fireEvent.change(screen.getByLabelText("BV/AV 或视频链接"), { target: { value: video.bvid } }); fireEvent.click(screen.getByRole("button", { name: "读取视频分 P" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: part.title }));
-    expect(screen.getAllByText("Bilibili · P2").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("img", { name: "曲目来源：Bilibili · P2 · 第二 P" })[0]).toHaveTextContent("P2");
     expect(screen.getAllByTitle("Bilibili · P2 · 第二 P").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /选中加入队列/ }));
     await waitFor(() => expect(api.nativeProviderEnqueueTracks).toHaveBeenCalledExactlyOnceWith([part])); expect(nativeQueuePlay).not.toHaveBeenCalled();
@@ -463,17 +463,17 @@ it("a concurrent session observation gets one bounded local snapshot reread and 
   expect(neteaseReads).toBe(2); expect(api.nativeProviderLogin).not.toHaveBeenCalled(); expect(api.nativeProviderRestore).not.toHaveBeenCalled();
 });
 it("source labels preserve four platform identities and video part labels", () => {
-  render(<><SourceBadge track={song} /><SourceBadge track={part} /><SourceBadge track={{ id: "qqSong" }} /><SourceBadge track={{ id: `local_${"a".repeat(64)}_mp3` }} /></>);
+  render(<><SourceBadge icon={false} track={song} /><SourceBadge icon={false} track={part} /><SourceBadge icon={false} track={{ id: "qqSong" }} /><SourceBadge icon={false} track={{ id: `local_${"a".repeat(64)}_mp3` }} /></>);
   expect(screen.getByText("网易云")).toBeInTheDocument(); expect(screen.getByText(/Bilibili.*P2/)).toBeInTheDocument(); expect(screen.getByText("QQ 音乐")).toBeInTheDocument(); expect(screen.getByText("本地音乐")).toBeInTheDocument();
 });
 
 it("播放来源图标保留平台名、分 P 编号与标题，未知来源回退文字", () => {
   render(<>
-    <SourceBadge icon track={song} />
-    <SourceBadge icon track={part} />
-    <SourceBadge icon track={{ id: "qqSong" }} />
-    <SourceBadge icon track={{ id: `local_${"a".repeat(64)}_mp3` }} />
-    <SourceBadge icon track={{ id: "invalid:id" }} />
+    <SourceBadge track={song} />
+    <SourceBadge track={part} />
+    <SourceBadge track={{ id: "qqSong" }} />
+    <SourceBadge track={{ id: `local_${"a".repeat(64)}_mp3` }} />
+    <SourceBadge track={{ id: "invalid:id" }} />
   </>);
   for (const name of ["网易云", "QQ 音乐", "本地音乐"]) {
     const badge = screen.getByRole("img", { name: `曲目来源：${name}` });
@@ -659,7 +659,7 @@ it("F02: Bilibili video play-all replaces queue and starts playback while enqueu
   await open("default", "bilibili");
   fireEvent.change(screen.getByLabelText("BV/AV 或视频链接"), { target: { value: video.bvid } });
   fireEvent.click(screen.getByRole("button", { name: "读取视频分 P" }));
-  await screen.findByText("P2");
+  await screen.findByText("P2", { selector: "strong" });
   const playAllBtn = await screen.findByRole("button", { name: "播放全部分 P" });
   fireEvent.click(playAllBtn);
   await waitFor(() => expect(nativeQueueReplace).toHaveBeenCalledWith(queue.items));

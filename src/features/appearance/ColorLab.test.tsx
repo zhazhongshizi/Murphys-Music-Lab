@@ -105,6 +105,7 @@ describe("色彩实验室 Color Lab 交互与边界", () => {
     fireEvent.pointerEnter(card04);
     expect(specimen).toHaveTextContent("京都暮色");
     expect(specimen).toHaveTextContent("悬停预览");
+    expect(screen.queryByText("应用后将固定配色")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("悬停预览 · 04 京都暮色");
     expect(card11).toHaveAttribute("data-smart-match", "true");
     expect(localStorage.getItem(APPEARANCE_STORAGE_KEY)).toBeNull();
@@ -117,6 +118,7 @@ describe("色彩实验室 Color Lab 交互与边界", () => {
 
     // Clicking card 04 from smart mode transitions naturally to fixed mode
     await user.click(card04);
+    expect(screen.getByText("应用后将固定配色")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "自选" })).toBeChecked();
     expect(card04).toHaveAttribute("aria-pressed", "true");
     expect(card11).not.toHaveAttribute("data-smart-match");

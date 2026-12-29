@@ -11,7 +11,9 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{
     process_loopback::ProcessLoopbackCapture,
-    spectrum::{AnalyzerWorker, LatestFrameSlot, SpectrumFrame, SpectrumState},
+    spectrum::{
+        AnalyzerWorker, LatestFrameSlot, SpectrumConsumerState, SpectrumFrame, SpectrumState,
+    },
 };
 
 const SPECTRUM_EVENT: &str = "spectrum_frame";
@@ -144,8 +146,7 @@ impl Pipeline {
 }
 
 struct ServiceState {
-    enabled: bool,
-    stage_active: bool,
+    consumers: SpectrumConsumerState,
     capture: Option<ProcessLoopbackCapture>,
     pipeline: Option<Pipeline>,
 }
@@ -164,8 +165,7 @@ impl SpectrumService {
             app,
             epoch: AtomicU64::new(0),
             state: Mutex::new(ServiceState {
-                enabled,
-                stage_active: false,
+                consumers: SpectrumConsumerState::new(enabled),
                 capture: None,
                 pipeline: None,
             }),
@@ -177,22 +177,23 @@ impl SpectrumService {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.enabled = enabled;
+        state.consumers.bar_setting_enabled = enabled;
         self.reconcile(&mut state);
     }
 
-    pub(crate) fn set_stage_active(&self, active: bool) {
+    pub(crate) fn set_consumers(&self, stage_bar_active: bool, reactive_material_active: bool) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.stage_active = active;
+        state.consumers.stage_bar_active = stage_bar_active;
+        state.consumers.reactive_material_active = reactive_material_active;
         self.reconcile(&mut state);
     }
 
     fn reconcile(&self, state: &mut ServiceState) {
-        let should_run = state.enabled && state.stage_active;
-        if state.enabled && state.capture.is_none() {
+        let should_run = state.consumers.should_run();
+        if state.consumers.should_activate_capture() && state.capture.is_none() {
             state.capture = ProcessLoopbackCapture::activate().ok();
         }
         if should_run && state.pipeline.is_none() {

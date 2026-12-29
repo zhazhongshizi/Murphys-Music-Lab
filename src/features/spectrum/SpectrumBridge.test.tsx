@@ -32,4 +32,22 @@ describe("SpectrumBridge", () => {
     await flushCommands();
     expect(setStageActive).toHaveBeenLastCalledWith(false);
   });
+
+  it("forwards independent reactiveMaterialActive demand and releases both on unmount", async () => {
+    const view = render(<SpectrumBridge active={false} reactiveMaterialActive />);
+    await flushCommands();
+    expect(setStageActive).toHaveBeenLastCalledWith(false, { reactiveMaterial: true });
+
+    view.rerender(<SpectrumBridge active reactiveMaterialActive />);
+    await flushCommands();
+    expect(setStageActive).toHaveBeenLastCalledWith(true, { reactiveMaterial: true });
+
+    view.rerender(<SpectrumBridge active={false} reactiveMaterialActive={false} />);
+    await flushCommands();
+    expect(setStageActive).toHaveBeenLastCalledWith(false, { reactiveMaterial: false });
+
+    view.unmount();
+    await flushCommands();
+    expect(setStageActive).toHaveBeenLastCalledWith(false);
+  });
 });

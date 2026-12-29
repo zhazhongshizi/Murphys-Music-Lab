@@ -119,4 +119,43 @@ describe("spectrumStore", () => {
     receive!(parseSpectrumFrame(frame(1, 2)));
     expect(getLatestSpectrumFrame()).toBeNull();
   });
+
+  it("shares a single listener across stage bar and reactive material consumers", async () => {
+    const cleanup = vi.fn();
+    let receive: ((value: SpectrumFrame) => void) | undefined;
+    listenMock.mockImplementation(async (handler: (value: SpectrumFrame) => void) => {
+      receive = handler;
+      return cleanup;
+    });
+
+    // Activate reactive material independently (stage bar OFF)
+    await setSpectrumStageActive(false, { reactiveMaterial: true });
+    expect(listenMock).toHaveBeenCalledTimes(1);
+    expect(stageActiveMock).toHaveBeenLastCalledWith(false, { reactiveMaterial: true });
+    expect(getSpectrumSnapshot()).toEqual({ status: "starting", stageActive: true, subscribed: true });
+
+    const first = parseSpectrumFrame(frame(2, 1));
+    receive!(first);
+    expect(getLatestSpectrumFrame()).toBe(first);
+
+    // Turning stage bar ON alongside reactive material updates IPC without dropping listener or frames
+    await setSpectrumStageActive(true, { reactiveMaterial: true });
+    expect(listenMock).toHaveBeenCalledTimes(1);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(stageActiveMock).toHaveBeenLastCalledWith(true, { reactiveMaterial: true });
+    expect(getLatestSpectrumFrame()).toBe(first);
+
+    // Turning reactive material OFF while stage bar stays ON keeps listener alive
+    await setSpectrumStageActive(true, { reactiveMaterial: false });
+    expect(listenMock).toHaveBeenCalledTimes(1);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(stageActiveMock).toHaveBeenLastCalledWith(true);
+
+    // Turning both OFF stops listener and clears frame
+    await setSpectrumStageActive(false, { reactiveMaterial: false });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(stageActiveMock).toHaveBeenLastCalledWith(false);
+    expect(getLatestSpectrumFrame()).toBeNull();
+    expect(getSpectrumSnapshot()).toEqual({ status: "idle", stageActive: false, subscribed: false });
+  });
 });

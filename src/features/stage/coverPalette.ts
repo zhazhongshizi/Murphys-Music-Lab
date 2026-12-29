@@ -963,6 +963,7 @@ export function deriveImmersiveLyricTokens(
 
 export interface UseCoverPaletteOptions {
   readonly enabled?: boolean;
+  readonly gameModeActive?: boolean;
   readonly trackPending?: boolean;
   readonly monetExtractor?: MonetSeedExtractor;
 }
@@ -998,10 +999,13 @@ export function useCoverPalette(
   options?: UseCoverPaletteOptions,
 ) {
   const enabled = options?.enabled ?? true;
+  const gameModeActive = options?.gameModeActive ?? false;
   const trackPending = options?.trackPending ?? false;
   const monetExtractor = options?.monetExtractor;
   const requestEpochRef = useRef(0);
   const heldAnalysisRef = useRef<CoverAnalysis | null>(null);
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
+  const gameCoverRef = useRef<string | undefined>(undefined);
 
   const [palette, setPalette] = useState<CoverPalette>(() => {
     if (!track) return DEFAULT_PALETTE;
@@ -1016,6 +1020,32 @@ export function useCoverPalette(
     }
     return initial;
   });
+
+  // Game mode shares bandwidth with audio. Keep the last good colors while waiting,
+  // without cancelling or reissuing the cover request when the mode changes.
+  useEffect(() => {
+    if (!enabled || !trackPending || gameModeActive || analysisState.kind !== "holding") return;
+    const timer = window.setTimeout(() => {
+      if (heldAnalysisRef.current !== analysisState.heldAnalysis) return;
+      heldAnalysisRef.current = null;
+      setAnalysisState({ kind: "pending" });
+    }, SMART_COVER_PENDING_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [enabled, trackPending, gameModeActive, analysisState]);
+
+  // Only revisit a failed current cover once the shared limit has been lifted.
+  useEffect(() => {
+    const key = enabled ? track?.coverCacheKey : undefined;
+    if (gameModeActive || !key || key !== gameCoverRef.current) {
+      gameCoverRef.current = gameModeActive ? key : undefined;
+      return;
+    }
+    if (analysisState.kind === "holding" || analysisState.kind === "pending") return;
+    gameCoverRef.current = undefined;
+    if (analysisState.kind === "fallback" && analysisState.reason === "error") {
+      setRecoveryEpoch((epoch) => epoch + 1);
+    }
+  }, [enabled, gameModeActive, track?.coverCacheKey, analysisState]);
 
   useEffect(() => {
     if (!enabled) {
@@ -1131,30 +1161,12 @@ export function useCoverPalette(
     const requestEpoch = ++requestEpochRef.current;
     const controller = new AbortController();
     let active = true;
-    let pendingTimer: number | null = null;
 
     if (heldAnalysisRef.current) {
       setAnalysisState({ kind: "holding", heldAnalysis: heldAnalysisRef.current });
-      if (trackPending) {
-        pendingTimer = window.setTimeout(() => {
-          pendingTimer = null;
-          if (!active || controller.signal.aborted || requestEpoch !== requestEpochRef.current) {
-            return;
-          }
-          heldAnalysisRef.current = null;
-          setAnalysisState({ kind: "pending" });
-        }, SMART_COVER_PENDING_GRACE_MS);
-      }
     } else {
       setAnalysisState({ kind: "pending" });
     }
-
-    const clearPendingTimer = () => {
-      if (pendingTimer !== null) {
-        window.clearTimeout(pendingTimer);
-        pendingTimer = null;
-      }
-    };
 
     void (async () => {
       let lease: CoverObjectUrlLease | null = null;
@@ -1198,9 +1210,10 @@ export function useCoverPalette(
           }
         }
 
-        clearPendingTimer();
-        paletteCache.set(cacheKey, sampled.bundle.palette);
-        analysisCache.set(track.coverCacheKey!, finalAnalysis);
+        if (finalAnalysis.source !== "error") {
+          paletteCache.set(cacheKey, sampled.bundle.palette);
+          analysisCache.set(track.coverCacheKey!, finalAnalysis);
+        }
         setPalette(sampled.bundle.palette);
         if (finalAnalysis.source === "image") {
           heldAnalysisRef.current = finalAnalysis;
@@ -1217,19 +1230,6 @@ export function useCoverPalette(
         if (!active || controller.signal.aborted || isAbortError(error) || requestEpoch !== requestEpochRef.current) {
           return;
         }
-        clearPendingTimer();
-        paletteCache.set(cacheKey, fallback);
-        const errAnalysis: CoverAnalysis = {
-          source: "error",
-          key: track.coverCacheKey!,
-          primaryRaw: null,
-          accentRaw: null,
-          averageRgb: null,
-          tone: fallback.tone,
-          primaryCoverage: 0,
-          accentCoverage: 0,
-        };
-        analysisCache.set(track.coverCacheKey!, errAnalysis);
         heldAnalysisRef.current = null;
         setAnalysisState({
           kind: "fallback",
@@ -1241,10 +1241,9 @@ export function useCoverPalette(
 
     return () => {
       active = false;
-      clearPendingTimer();
       controller.abort();
     };
-  }, [track?.id, track?.coverCacheKey, track?.accent, enabled, trackPending, monetExtractor]);
+  }, [track?.id, track?.coverCacheKey, track?.accent, enabled, recoveryEpoch, monetExtractor]);
 
   const intensityValue = GLOW_INTENSITY_VALUES[intensityLevel];
   const style = useMemo(() => getCoverPaletteStyle(palette, intensityValue), [palette, intensityValue]);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 import { getPlaylistImage } from "../../backend/coverAdapter";
 import { thumbnailKey } from "../../backend/neteaseThumbnail";
 import { Icon } from "../../components/Icon";
@@ -20,6 +20,7 @@ export interface RecordItem {
 }
 
 type Label = Pick<RecordItem, "id" | "title" | "coverCacheKey">;
+type Print = Label & { url?: string };
 
 // The same playlist keeps its artwork across sort, paging and theme changes.
 function artwork(item: Label) {
@@ -33,25 +34,9 @@ function artwork(item: Label) {
 
 const inks = ["#ed98a7", "#f39c94", "#c7e685", "#91b9dd", "#9cdec9", "#c4abe3", "#e9bc86"];
 
-function LabelArt({ item }: { item: Label }) {
+function LabelArt({ item }: { item: Print }) {
   const gradient = useId();
   const kind = artwork(item);
-  const [url, setUrl] = useState<string>();
-  useEffect(() => {
-    const key = item.coverCacheKey;
-    if (!key) return;
-    let disposed = false;
-    let objectUrl: string | undefined;
-    void getPlaylistImage(thumbnailKey(key)).then(image => {
-      if (disposed) return;
-      objectUrl = URL.createObjectURL(new Blob([new Uint8Array(image.bytes).buffer], { type: image.mimeType }));
-      setUrl(objectUrl);
-    }).catch(() => { /* Keep the printed label on cache or network failure. */ });
-    return () => {
-      disposed = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [item.coverCacheKey]);
 
   return (
     <span className="tt-print">
@@ -91,42 +76,128 @@ function LabelArt({ item }: { item: Label }) {
         {kind === 6 && <><circle cx="36" cy="32" r="21" fill="#ffe29c"/>
           <path fill="#873938" d="M0 80L100 29V100H0Z"/><path fill="#e67947" d="M0 65L100 90V100H0Z"/></>}
       </svg>
-      {url && <img alt="" src={url} onError={() => setUrl(undefined)} />}
+      {item.url && <img alt="" src={item.url} onError={event => { event.currentTarget.hidden = true; }} />}
+    </span>
+  );
+}
+
+function reducedMotion() {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+}
+
+function RecordLabel({ id, title, coverCacheKey }: Label) {
+  const [disc, setDisc] = useState<{ current: Print; previous?: Print }>({ current: { id, title } });
+  const urls = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    const owned = urls.current;
+    return () => {
+      owned.forEach(url => URL.revokeObjectURL(url));
+      owned.clear();
+    };
+  }, []);
+  useEffect(() => {
+    for (const url of urls.current) {
+      if (url !== disc.current.url && url !== disc.previous?.url) {
+        URL.revokeObjectURL(url);
+        urls.current.delete(url);
+      }
+    }
+    if (!disc.previous) return;
+    const timer = window.setTimeout(() => setDisc(latest =>
+      latest === disc ? { current: disc.current } : latest), 200);
+    return () => window.clearTimeout(timer);
+  }, [disc]);
+
+  useLayoutEffect(() => {
+    if (id === disc.current.id && title === disc.current.title && coverCacheKey === disc.current.coverCacheKey) return;
+    let disposed = false;
+    let pending: string | undefined;
+    const reduced = reducedMotion();
+    const show = (url?: string) => {
+      if (disposed) return;
+      if (url) urls.current.add(url);
+      pending = undefined;
+      const current = { id, title, coverCacheKey, url };
+      setDisc(old => ({
+        current,
+        previous: reduced || (!url && !old.current.url && old.current.id === id) ? undefined : old.current,
+      }));
+    };
+    const load = async () => {
+      if (!coverCacheKey) return show();
+      try {
+        const image = await getPlaylistImage(thumbnailKey(coverCacheKey));
+        if (disposed) return;
+        pending = URL.createObjectURL(new Blob([new Uint8Array(image.bytes).buffer], { type: image.mimeType }));
+        const preview = new Image();
+        preview.src = pending;
+        await preview.decode?.();
+        show(pending);
+      } catch {
+        if (pending) URL.revokeObjectURL(pending);
+        show();
+      }
+    };
+    // Skip transient rows without delaying the selection or the turntable.
+    const timer = reduced || id === disc.current.id ? undefined : window.setTimeout(load, 100);
+    if (timer === undefined) void load();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (pending) URL.revokeObjectURL(pending);
+      pending = undefined;
+    };
+  }, [id, title, coverCacheKey, disc.current]);
+
+  return (
+    <span className="tt-label">
+      {[disc.previous, disc.current].map(label => label &&
+        <LabelArt key={label.url ?? label.id} item={label} />)}
     </span>
   );
 }
 
 function Turntable({ item, next }: { item: Label; next: () => void }) {
-  const { id, title, coverCacheKey } = item;
-  const [disc, setDisc] = useState<{ current: Label; previous?: Label }>({ current: item });
-  // Finish the current revolution, then skip directly to the latest requested record.
-  useEffect(() => {
-    if (disc.previous) {
-      const timer = window.setTimeout(() => setDisc({ current: disc.current }), 840);
-      return () => window.clearTimeout(timer);
+  const spin = useRef<HTMLSpanElement>(null);
+  const lastId = useRef(item.id);
+  const turn = useRef<{ animation: Animation; start: number; end: number } | null>(null);
+  const [changing, setChanging] = useState(false);
+  useLayoutEffect(() => {
+    if (lastId.current === item.id) return;
+    lastId.current = item.id;
+    const prior = turn.current;
+    // Sample the eased angle before replacing a running turn. Never queue revolutions.
+    const progress = prior?.animation.effect?.getComputedTiming().progress;
+    const moving = prior && progress != null && progress < 1;
+    const start = moving ? (prior.start + (prior.end - prior.start) * progress) % 360 : 0;
+    prior?.animation.cancel();
+    turn.current = null;
+    if (reducedMotion()) {
+      setChanging(false);
+      return;
     }
-  }, [disc]);
-  useEffect(() => {
-    const current = { id, title, coverCacheKey };
-    if (disc.current.id === id) {
-      if (disc.current.coverCacheKey !== coverCacheKey || disc.current.title !== title)
-        setDisc({ current, previous: disc.previous });
-    } else if (!disc.previous) {
-      const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      setDisc({ current, previous: reduced ? undefined : disc.current });
+    const end = start > 120 ? 720 : 360;
+    if (spin.current?.animate) {
+      const animation = spin.current.animate(
+        [{ transform: `rotate(${start}deg)` }, { transform: `rotate(${end}deg)` }],
+        { duration: 730, delay: moving ? 0 : 54, fill: "backwards",
+          easing: moving ? "cubic-bezier(.33,.5,.6,1)" : "cubic-bezier(.65,0,.35,1)" },
+      );
+      turn.current = { animation, start, end };
     }
-  }, [id, title, coverCacheKey, disc]);
+    setChanging(true);
+    const timer = window.setTimeout(() => setChanging(false), 640);
+    return () => window.clearTimeout(timer);
+  }, [item.id]);
+  useLayoutEffect(() => () => turn.current?.animation.cancel(), []);
 
   return (
-    <div className="tt-deck" data-changing={!!disc.previous} style={{ "--tt-ink": inks[artwork(item)] } as CSSProperties}>
+    <div className="tt-deck" data-changing={changing} style={{ "--tt-ink": inks[artwork(item)] } as CSSProperties}>
       <div className="tt-plinth" />
       <button type="button" className="tt-platter" aria-label="预览下一张唱片" title="预览下一张唱片" onClick={next}>
-        <span className="tt-spin" aria-hidden="true">
+        <span className="tt-spin" ref={spin} aria-hidden="true">
           <span className="tt-dots" /><span className="tt-grooves" />
-          <span className="tt-label">
-            {[disc.previous, disc.current].map(label => label &&
-              <LabelArt key={label.id + ":" + label.coverCacheKey} item={label} />)}
-          </span>
+          <RecordLabel id={item.id} title={item.title} coverCacheKey={item.coverCacheKey} />
         </span>
         <span className="tt-light" /><span className="tt-pin" />
       </button>
@@ -183,7 +254,7 @@ export function PlaylistTurntable({ items, busy, initialId, returnRef }: {
               onPointerEnter={event => {
                 if (event.pointerType !== "mouse") return;
                 cancel();
-                timer.current = window.setTimeout(() => select(row.id), 180);
+                timer.current = window.setTimeout(() => select(row.id), 100);
               }}
               onPointerLeave={cancel}
               onFocus={() => { cancel(); select(row.id); }}

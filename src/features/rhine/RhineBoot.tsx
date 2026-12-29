@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon";
 import { useEffect, useRef } from "react";
 import { WindowControls } from "../../components/WindowControls";
 import { BootSequence } from "./vendor/boot";
@@ -69,7 +70,7 @@ export function RhineBoot({ active, onComplete }: { active: boolean; onComplete:
     if (event.key === "Escape" || event.key === "Enter") { event.stopPropagation(); finish(); }
   }}>
     <div className="rhine-boot-stage" ref={stage} aria-hidden="true" />
-    <button className="rhine-boot-skip" autoFocus onClick={finish}>跳过动画 · ENTER SYSTEM ↗</button>
+    <button className="rhine-boot-skip" autoFocus onClick={finish}>跳过动画 · ENTER SYSTEM <Icon name="arrow-up-right" size={14} /></button>
     <div className="rhine-boot-window" data-tauri-drag-region><WindowControls /></div>
   </div>;
 }

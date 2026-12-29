@@ -21,6 +21,23 @@ it("shows persisted history through the library route without requiring login", 
   expect(mocks.read).toHaveBeenCalled();
 });
 
+it("shows compact source icons with accessible names and keeps Bilibili part numbers visible", async () => {
+  mocks.read.mockResolvedValueOnce([
+    rows[0],
+    { ...rows[1], id: "netease:track:123" },
+    { ...rows[2], id: `local_${"a".repeat(64)}_flac` },
+    { ...rows[3], id: "bilibili:video:BV1xx411c7mD:42", video: { partNumber: 2, partTitle: "现场版" } },
+  ]);
+  render(<PlaybackHistory />);
+  await screen.findByText("历史歌曲0");
+  for (const [brand, label] of [["qqmusic", "QQ 音乐"], ["netease", "网易云"], ["local", "本地音乐"], ["bilibili", "Bilibili · P2 · 现场版"]]) {
+    const badge = screen.getByRole("img", { name: `曲目来源：${label}` });
+    expect(badge).toHaveAttribute("title", label);
+    expect(badge.querySelector("svg")).toHaveAttribute("data-brand", brand);
+    expect(badge.textContent).toBe(brand === "bilibili" ? "P2" : "");
+  }
+});
+
 it("paginates and searches all history, including items beyond the first page", async () => {
   render(<PlaybackHistory />);
   await screen.findByText("历史歌曲0");

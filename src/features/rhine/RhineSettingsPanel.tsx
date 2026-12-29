@@ -270,8 +270,8 @@ export function RhineSettingsPanel({
           <MvFallbackSetting />
           <p className="rhine-settings-note">账号管理沿用主界面的现有流程；切换界面会返回主模式。</p>
           <div className="rhine-settings-account-actions">
-            <button type="button" onClick={onAccount}><span>账号设置</span><small>登录状态与账号管理 ↗</small></button>
-            <button type="button" onClick={onExit}><span>返回主界面</span><small>切换至轻量主模式 ↗</small></button>
+            <button type="button" onClick={onAccount}><span>账号设置</span><small>登录状态与账号管理 <Icon name="arrow-up-right" size={14} /></small></button>
+            <button type="button" onClick={onExit}><span>返回主界面</span><small>切换至轻量主模式 <Icon name="arrow-up-right" size={14} /></small></button>
           </div>
           <UpdateSettings presentation="rhine" />
           <MediaCacheSettings presentation="rhine" />

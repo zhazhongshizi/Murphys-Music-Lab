@@ -161,7 +161,7 @@ it("点播后进入磁带机，返回时保留同一个歌单详情", async () =
   expect(screen.queryByRole("navigation", { name: "音乐来源" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "歌单详情" })).not.toBeInTheDocument();
   expect(view.container.querySelector(".player-bar")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "↙ 返回音乐档案" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回音乐档案" }));
   expect(screen.getByRole("region", { name: "歌单详情" })).toBe(document);
   expect(screen.getByRole("navigation", { name: "音乐来源" })).toBeInTheDocument();
 });

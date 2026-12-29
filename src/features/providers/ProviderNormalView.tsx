@@ -727,7 +727,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                     <strong>{artist.name}</strong>
                     <small>网易云歌手 · 查看热门歌曲与专辑</small>
                   </span>
-                  <span aria-hidden="true">↗</span>
+                  <span aria-hidden="true"><Icon name="arrow-up-right" size={14} /></span>
                 </button>
               </li>
             ))}
@@ -754,7 +754,7 @@ export function ProviderNormalView(props: ProviderNormalViewProps) {
                     <strong>{album.title}</strong>
                     <small>{[album.artist, album.publishDate].filter(Boolean).join(" · ") || "网易云专辑"}</small>
                   </span>
-                  <span aria-hidden="true">↗</span>
+                  <span aria-hidden="true"><Icon name="arrow-up-right" size={14} /></span>
                 </button>
               </li>
             ))}

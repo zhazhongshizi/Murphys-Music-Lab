@@ -356,7 +356,16 @@ export function deriveCardImmersiveTokens(
   const headerInk = ensureContrastHex(tone === "light" ? "#15202E" : "#F4F7FC", bg, 7.0, [composited]);
   const headerMuted = ensureContrastHex(tone === "light" ? "#415266" : "#C4D0E2", bg, 4.6, [composited]);
   const lyric = deriveLyricInkTokens(lyricStops, bg, stroke, [composited]);
+  return buildImmersiveSurfaceTokens(tone, bg, headerInk, headerMuted, lyric);
+}
 
+export function buildImmersiveSurfaceTokens(
+  tone: CoverTone,
+  bg: Hex,
+  headerInk: Hex,
+  headerMuted: Hex,
+  lyric: LyricInkTokens,
+): ImmersiveSurfaceTokens {
   const inkRgb = parseHex(lyric.ink) ?? [24, 33, 45];
   const crestRgb = parseHex(lyric.crest) ?? inkRgb;
 

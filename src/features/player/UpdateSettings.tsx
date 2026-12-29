@@ -50,12 +50,12 @@ export default function UpdateSettings({ presentation = "normal" }: { presentati
         <p className="update-version">{APP_NAME} <strong>{snapshot.currentVersion}</strong><small>{snapshot.buildChannel === "Debug" ? "Debug · 开发测试版本" : "Release · 发行构建"}</small></p>
         <label className="update-auto"><input type="checkbox" checked={snapshot.automatic} disabled={checking} onChange={e => void run({ action: "setAutomatic", enabled: e.target.checked })} />启动后检查更新</label>
         <p className="update-muted">仅查询官方稳定版本；启动后在后台检查，播放照常进行。</p>
-        <div className="update-actions"><button type="button" disabled={checking} onClick={() => void run({ action: "check" })}>{checking ? "正在检查…" : "检查新版本"}</button><button type="button" disabled={busy} onClick={() => void run({ action: "openReleases" })}>官方发行页面 ↗</button></div>
+        <div className="update-actions"><button type="button" disabled={checking} onClick={() => void run({ action: "check" })}>{checking ? "正在检查…" : "检查新版本"}</button><button type="button" disabled={busy} onClick={() => void run({ action: "openReleases" })}>官方发行页面 <Icon name="arrow-up-right" size={14} /></button></div>
         <p role="status">{messages[snapshot.state]}</p>
         {snapshot.checkedMs !== null && <small>最近检查：{new Date(snapshot.checkedMs).toLocaleString("zh-CN")}</small>}
         {snapshot.release && <section className="update-release" aria-label="官方更新日志"><div><h3>{snapshot.release.name}</h3><small>稳定版 {snapshot.release.version}{snapshot.release.publishedAt ? ` · ${snapshot.release.publishedAt.slice(0, 10)}` : ""}</small></div>
           <p className="update-source">来源：GitHub · zhazhongshizi/Murphys-Music-Lab{snapshot.state === "unavailable" || snapshot.state === "rateLimited" || snapshot.state === "noRelease" ? " · 上次成功读取的发行信息" : ""}</p>
-          <pre>{snapshot.release.notes || "此版本没有附带更新说明。"}</pre><button type="button" disabled={busy} onClick={() => void run({ action: "openRelease" })}>打开此版本发行页 ↗</button>
+          <pre>{snapshot.release.notes || "此版本没有附带更新说明。"}</pre><button type="button" disabled={busy} onClick={() => void run({ action: "openRelease" })}>打开此版本发行页 <Icon name="arrow-up-right" size={14} /></button>
         </section>}
         <details className="update-data"><summary>升级前的数据位置与迁移说明</summary>
           <dl><dt>设置、队列与收听记录</dt><dd>{snapshot.applicationData}</dd><dt>本地音乐及目录索引</dt><dd>{snapshot.localMusic}</dd><dt>智能随机记录</dt><dd>{snapshot.smartShuffle}</dd><dt>数据库升级前快照</dt><dd>{snapshot.migrationBackups}</dd></dl>
@@ -84,5 +84,5 @@ export function UpdateNotice() {
     return () => { active = false; clearTimeout(timer); window.removeEventListener("updates-changed", changed); };
   }, []);
   if (snapshot?.state !== "available" || !snapshot.release || dismissed === snapshot.release.version) return null;
-  return createPortal(<aside className="update-notice" aria-label="新版本提示"><p role="status">新稳定版 {snapshot.release.version} 已发布</p><div><button type="button" onClick={() => { setError(false); void updatesControl({ action: "openRelease" }).catch(() => setError(true)); }}>查看官方发行页 ↗</button><button type="button" onClick={() => setDismissed(snapshot.release!.version)}>稍后</button></div>{error && <p role="status">未能打开浏览器，请在设置中重试。</p>}</aside>, document.body);
+  return createPortal(<aside className="update-notice" aria-label="新版本提示"><p role="status">新稳定版 {snapshot.release.version} 已发布</p><div><button type="button" onClick={() => { setError(false); void updatesControl({ action: "openRelease" }).catch(() => setError(true)); }}>查看官方发行页 <Icon name="arrow-up-right" size={14} /></button><button type="button" onClick={() => setDismissed(snapshot.release!.version)}>稍后</button></div>{error && <p role="status">未能打开浏览器，请在设置中重试。</p>}</aside>, document.body);
 }

@@ -154,18 +154,17 @@
 }
 
 .tt-print img { object-fit: cover; }
+.tt-print img[hidden] { display: none; }
 .tt-deck .tt-platter { min-height: 0; padding: 0; height: auto; }
 .tt-deck .tt-platter:focus-visible { outline: 2px solid var(--paper); outline-offset: 4px; }
 .tt-deck .tt-platter:hover { filter: brightness(1.08); }
 @media (prefers-reduced-motion: no-preference) {
-  .tt-deck[data-changing=true] .tt-spin { animation: record-turn 730ms 54ms cubic-bezier(.65,0,.35,1) both; }
-  .tt-deck[data-changing=true] .tt-arm { animation: record-lift 830ms ease-in-out; }
-  .tt-deck[data-changing=true] .tt-print:last-child { animation: record-in 200ms 315ms ease both; }
+  .tt-arm { transition: transform 190ms ease-in-out; }
+  .tt-deck[data-changing=true] .tt-arm { transform: rotate(-7deg); }
+  .tt-print + .tt-print { animation: record-in 200ms ease both; }
   .record-needle { transition: transform 220ms cubic-bezier(.2,.73,.28,1); }
   .record-play { transition: transform 160ms; }
 }
-@keyframes record-turn { to { transform: rotate(1turn); } }
-@keyframes record-lift { 23%,77% { transform: rotate(-7deg); } }
 @keyframes record-in { from { opacity: 0; } to { opacity: 1; } }
 
 .record-shelf {

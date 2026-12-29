@@ -69,7 +69,7 @@ export default function LocalMusicArchive(props: LocalMusicArchiveProps) {
       <button className="rhine-back" onClick={() => setDetail(false)}><Icon name="back" size={16} />返回本地音乐阵列</button><p className="rhine-eyebrow">LOCAL TAPE / {String(currentPage * PAGE_SIZE + selected + 1).padStart(3, "0")}</p>
       <h2>{chosen.title}</h2><p>{chosen.artist}</p>{metadata}
       <div className="rhine-history-actions">{play}<button disabled={props.busy || chosen.available === false} onClick={() => props.onEnqueue(chosen)}><Icon name="queue" size={16} />加入本地队列</button></div>
-      <div className="rhine-local-detail-tools"><button className="rhine-back" onClick={props.onDeck}>进入磁带机 ↗</button>
+      <div className="rhine-local-detail-tools"><button className="rhine-back" onClick={props.onDeck}>进入磁带机 <Icon name="arrow-up-right" size={14} /></button>
         <button className="rhine-back rhine-local-delete" hidden={chosen.referenced} data-armed={props.armedDeleteId === chosen.id} disabled={props.busy} onClick={() => props.onDelete(chosen)}>{props.armedDeleteId === chosen.id ? `确认删除《${chosen.title}》` : "删除歌曲"}</button>
       </div>
     </section> : <section className="rhine-selection rhine-history-selection rhine-history-glass" aria-label="当前选中本地曲目">

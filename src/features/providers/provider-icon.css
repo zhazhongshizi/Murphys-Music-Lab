@@ -1,19 +1,53 @@
-.provider-icon[data-brand="qqmusic"] { color: #70e8ab; }
-.provider-icon[data-brand="netease"] { color: #ff8585; }
-.provider-icon[data-brand="bilibili"] { color: #80d7fe; }
-[data-cover-tone="light"] .provider-icon[data-brand="qqmusic"] { color: #00784e; }
-[data-cover-tone="light"] .provider-icon[data-brand="netease"] { color: #c33240; }
-[data-cover-tone="light"] .provider-icon[data-brand="bilibili"] { color: #00759e; }
+/* An immersive sheet or preview can have a different tone from its host. */
+[data-cover-tone="light"], [data-tone="light"] {
+  --source-qq: #00784e;
+  --source-netease: #c33240;
+  --source-bilibili: #00759e;
+}
+[data-cover-tone="dark"], [data-tone="dark"] {
+  --source-qq: #70e8ab;
+  --source-netease: #ff8585;
+  --source-bilibili: #80d7fe;
+}
+.provider-icon[data-brand="qqmusic"] { color: var(--source-qq, #70e8ab); }
+.provider-icon[data-brand="netease"] { color: var(--source-netease, #ff8585); }
+.provider-icon[data-brand="bilibili"] { color: var(--source-bilibili, #80d7fe); }
 
 .playback-source {
   display: inline-flex;
   align-items: center;
   flex: none;
+  vertical-align: middle;
   gap: 3px;
   color: var(--paper-muted);
   font: 600 11px/1.2 var(--font-body);
   white-space: nowrap;
+  letter-spacing: normal;
 }
+
+.playback-source .provider-icon { flex: none; }
+.player-bar__title-row .provider-icon, .immersive-lyrics__title-row .provider-icon { width: 19px; height: 19px; }
+.immersive-lyrics .playback-source, .color-lab-scene--immersive .playback-source { color: var(--lyric-flow-header-muted); }
+.color-lab-scene--stage .playback-source { color: var(--cover-on-surface-muted); }
+.rhine-mode .playback-source, .provider-workspace[data-variant="rhine"] .playback-source {
+  color: var(--rh-accent-strong, #94521f);
+}
+.terminal-mini .playback-source { color: var(--lichen, #9bc66c); }
+.terminal-mini .playback-source .provider-icon { width: 13px; height: 13px; }
+:is(.rhine-mode, .provider-workspace[data-variant="rhine"], .terminal-mini) .playback-source .provider-icon {
+  color: inherit;
+}
+.rhine-deck-caption .playback-source { pointer-events: auto; }
+.rhine-song-text strong .playback-source, .rhine-deck-caption h1 .playback-source { margin-inline-start: 6px; }
+.bookmark-open small .playback-source { margin-inline-end: 5px; }
+.source-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.source-title > :first-child { min-width: 0; }
 
 .stage__track-heading {
   display: flex;

@@ -410,6 +410,7 @@ export interface GlowColors {
 
 interface NormalModeProps {
   onEnterRhine: () => void;
+  accountOpen?: boolean;
   colorLabOpen?: boolean;
   colorLabFocusToken?: number;
   onOpenColorLab?: () => void;
@@ -456,6 +457,7 @@ interface NormalModeProps {
 /** Normal-mode presentation. App retains state across mode switches. */
 export function NormalMode({
   onEnterRhine,
+  accountOpen = false,
   colorLabOpen = false,
   colorLabFocusToken = 0,
   onOpenColorLab,
@@ -663,7 +665,7 @@ export function NormalMode({
                     glowColors={glowColors}
                     wordMotionEnabled={lyricMotionEnabled && stageWordSweepEnabled && !gameModeActive && view === "stage" && !stageExiting && !colorLabOpen}
                     windowRenderable={staticVisualRenderable}
-                    windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist && !colorLabOpen}
+                    windowActive={windowRenderable && view === "stage" && !stageExiting && !artistNavigation.artist && !colorLabOpen && !accountOpen}
                     onEnterImmersiveLyrics={() => {
                       setSettingsOpen(false);
                       setView("lyrics");
@@ -719,7 +721,7 @@ export function NormalMode({
           lyricMotionEnabled={lyricMotionEnabled}
           onLyricMotionToggle={handleLyricMotionToggle}
           gameModeActive={gameModeActive}
-          windowActive={windowRenderable}
+          windowActive={windowRenderable && !colorLabOpen && !accountOpen}
           staticVisualRenderable={staticVisualRenderable}
           closing={immersiveClosing}
           queueOpen={queueOpen}

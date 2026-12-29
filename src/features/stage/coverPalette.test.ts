@@ -204,6 +204,25 @@ describe("coverPalette 调色与代表色提取", () => {
     expect(result.current.palette).toEqual(DEFAULT_PALETTE);
     expect(result.current.intensityValue).toBe(0);
   });
+  it("退出游戏模式不打断正在取色的请求，迟到的失败只补读一次，不缓存备用色", async () => {
+    let fail!: (reason: Error) => void;
+    acquireCoverObjectUrlMock
+      .mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }))
+      .mockRejectedValue(new Error("unavailable"));
+    const track = { id: "slow", coverCacheKey: "slow-cover", accent: "#61858b" };
+    const view = renderHook(
+      ({ gameModeActive }) => useCoverPalette(track, "standard", { gameModeActive }),
+      { initialProps: { gameModeActive: true } },
+    );
+    view.rerender({ gameModeActive: false });
+    expect(acquireCoverObjectUrlMock).toHaveBeenCalledTimes(1);
+    await act(async () => { fail(new Error("timeout")); });
+    expect(acquireCoverObjectUrlMock).toHaveBeenCalledTimes(2);
+    expect(view.result.current.analysisState).toMatchObject({ kind: "fallback", reason: "error" });
+    expect(getCachedPalette(track.coverCacheKey)).toBeUndefined();
+    view.unmount();
+  });
+
   it("封面异步解码结束前不释放租约，切歌/卸载时取消且只释放一次", async () => {
     const images: Array<{ onload?: (() => void) | null; onerror?: (() => void) | null; src: string }> = [];
     const OriginalImage = globalThis.Image;

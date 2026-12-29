@@ -395,8 +395,8 @@ describe("NetEase QQ-parity A1-C1", () => {
     };
     installPlaybackTransport(invokeMock);
     render(<PersonalLibrary />);
-    expect(await screen.findByText("QQ 音乐 · 歌手")).toBeInTheDocument();
-    expect(screen.getByText("网易云 · 专辑")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "来源：QQ 音乐" })).toHaveAttribute("title", "QQ 音乐");
+    expect(screen.getByRole("img", { name: "来源：网易云" })).toHaveAttribute("title", "网易云");
 
     fireEvent.click(screen.getByRole("button", { name: /夜航专辑.*网易云/ }));
     await screen.findByText("2024-01-01");

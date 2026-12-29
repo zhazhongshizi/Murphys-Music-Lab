@@ -23,7 +23,7 @@ export function NowPlaying({ onOpen }: { onOpen: () => void }) {
   const error = usePlayerSelector(s => s.playbackError);
   if (!track) return null;
   return <div className="rhine-now">
-    <button onClick={onOpen}><i data-playing={playing && !error} /><span>{error ? "播放异常" : playing ? "正在播放" : "已暂停"} / {track.title}<SourceBadge track={track} /></span><span>进入磁带机 ↗</span></button>
+    <button onClick={onOpen}><i data-playing={playing && !error} /><span>{error ? "播放异常" : playing ? "正在播放" : "已暂停"} / {track.title}</span><SourceBadge track={track} /><span>进入磁带机 <Icon name="arrow-up-right" size={14} /></span></button>
     <button aria-label={playing ? "暂停" : "播放"} onClick={playerActions.toggle}><Icon name={playing ? "pause" : "play"} size={14} /></button>
   </div>;
 }
@@ -97,9 +97,8 @@ export function TapeDeck({ playlistTitle, accountKey, authenticated = true, onBa
   }
   return <section className="rhine-deck" aria-label="磁带机" data-playing={playing && !error}>
     <PlaybackNotice />
-    <button className="rhine-deck-back" onClick={onBack}>↙ 返回音乐档案</button>
+    <button className="rhine-deck-back" onClick={onBack}><Icon name="back" size={15} /> 返回音乐档案</button>
     <DeckCaption track={track ?? null} playlistTitle={playlistTitle} direction={() => performance.now() < captionIntent.current.until ? captionIntent.current.direction : 0} />
-    {track && <SourceBadge track={track} />}
     <DeckOutroPreview />
     <div className="rhine-deck-rail" aria-hidden="true"><span>RL—01</span><i /><span>STEREO<br />TRANSPORT</span></div>
     <div className="rhine-deck-console">
@@ -124,7 +123,7 @@ export function TapeDeck({ playlistTitle, accountKey, authenticated = true, onBa
           </div>
           <div className="rhine-deck-foot-actions">
             <DeckPlaylistAction key={accountKey} track={track} authenticated={authenticated} />
-            <button onClick={onQueue}>播放队列 / {String(queueLength).padStart(2, "0")} ↗</button>
+            <button onClick={onQueue}>播放队列 / {String(queueLength).padStart(2, "0")} <Icon name="arrow-up-right" size={14} /></button>
           </div>
         </div>
         <MvLyricOffsetControl />

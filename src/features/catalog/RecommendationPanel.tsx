@@ -69,7 +69,7 @@ export function RecommendationPanel({ source = "qqmusic", kind, accountKey, acti
           return <li key={entity.id}><button type="button" className="catalog-entity-card" onClick={() => onOpen(entity)}>
             {entity.coverCacheKey ? <AlbumArtwork compact track={{ id: entity.id, title: entity.title, artist: "", coverCacheKey: entity.coverCacheKey, accent: "#789575", artworkVariant: "fern" }} /> : <span className="catalog-entity-monogram" aria-hidden="true"><Icon name="library" size={25} /></span>}
             <span><strong>{entity.title}</strong><small>{entity.songCount} 首 · {entity.listenCount.toLocaleString()} 次播放</small>
-              {!!entity.description && <small className="recommendation-description">{entity.description}</small>}</span><span aria-hidden="true">↗</span>
+              {!!entity.description && <small className="recommendation-description">{entity.description}</small>}</span><span aria-hidden="true"><Icon name="arrow-up-right" size={14} /></span>
           </button></li>;
         })}</ul> : <ol className="catalog-detail-songs recommendation-songs">{(page as CatalogSongPage).items.map(song => {
           const unavailable = isNetease && song.availability.status === "unavailable";

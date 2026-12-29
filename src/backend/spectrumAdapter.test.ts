@@ -39,6 +39,12 @@ describe("spectrumAdapter", () => {
 
     await spectrumSetStageActive(true);
     expect(invoke).toHaveBeenCalledWith(SPECTRUM_COMMANDS.setStageActive, { active: true });
+
+    await spectrumSetStageActive(false, { reactiveMaterial: true });
+    expect(invoke).toHaveBeenLastCalledWith(SPECTRUM_COMMANDS.setStageActive, {
+      active: false,
+      reactiveMaterial: true,
+    });
   });
 
   it("parses valid events, drops malformed events, and cleans up idempotently", async () => {

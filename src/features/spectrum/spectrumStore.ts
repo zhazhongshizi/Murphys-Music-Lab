@@ -8,7 +8,9 @@ import {
 import {
   listenSpectrumFrames,
   spectrumSetStageActive,
+  type SpectrumStageCommandOptions,
 } from "../../backend/spectrumAdapter";
+import { resetReactiveMaterialSpectrumDemand } from "../appearance/materialAudioSignal";
 
 export type SpectrumServiceStatus =
   | "idle"
@@ -35,6 +37,8 @@ let currentEpoch: number | null = null;
 let currentSequence: number | null = null;
 let unlisten: (() => void) | null = null;
 let lifecycleToken = 0;
+let activeStageBarDemand = false;
+let activeReactiveMaterialDemand = false;
 const listeners = new Set<() => void>();
 
 function emit(next: SpectrumStoreSnapshot): void {
@@ -123,14 +127,23 @@ export function clearLatestSpectrumFrame(): void {
 }
 
 /**
- * Start one stage subscription. A concurrent stop invalidates this attempt and cleans up
- * any listener that resolves after unmount.
+ * Start or update the single shared native spectrum subscription.
+ * Supports both the stage spectrum bar (`active`) and music-reactive dynamic
+ * materials (`options.reactiveMaterial`) on the same process-loopback channel.
+ * A concurrent stop invalidates any in-flight startup and cleans up its listener.
  */
-export async function setSpectrumStageActive(active: boolean): Promise<void> {
+export async function setSpectrumStageActive(
+  active: boolean,
+  options?: SpectrumStageCommandOptions,
+): Promise<void> {
   if (typeof active !== "boolean") throw new TypeError("active must be boolean");
+  const reactiveMaterial = Boolean(options?.reactiveMaterial);
+  const anyActive = active || reactiveMaterial;
 
-  if (!active) {
+  if (!anyActive) {
     lifecycleToken += 1;
+    activeStageBarDemand = false;
+    activeReactiveMaterialDemand = false;
     if (snapshot.stageActive || snapshot.subscribed || snapshot.status !== "idle") {
       emit({ ...snapshot, stageActive: false, subscribed: false, status: "idle" });
     }
@@ -144,8 +157,40 @@ export async function setSpectrumStageActive(active: boolean): Promise<void> {
     return;
   }
 
-  if (snapshot.stageActive) return;
+  const commandOptions = reactiveMaterial ? { reactiveMaterial: true } : undefined;
+
+  if (snapshot.stageActive) {
+    if (active === activeStageBarDemand && reactiveMaterial === activeReactiveMaterialDemand) {
+      return;
+    }
+    const token = lifecycleToken;
+    activeStageBarDemand = active;
+    activeReactiveMaterialDemand = reactiveMaterial;
+    try {
+      if (commandOptions) {
+        await spectrumSetStageActive(active, commandOptions);
+      } else {
+        await spectrumSetStageActive(active);
+      }
+    } catch {
+      if (token !== lifecycleToken) return;
+      activeStageBarDemand = false;
+      activeReactiveMaterialDemand = false;
+      cleanupListener();
+      clearFrame();
+      emit({ ...snapshot, stageActive: false, subscribed: false, status: "unavailable" });
+      try {
+        await spectrumSetStageActive(false);
+      } catch {
+        // Best effort cleanup after a demand update failure.
+      }
+    }
+    return;
+  }
+
   const token = ++lifecycleToken;
+  activeStageBarDemand = active;
+  activeReactiveMaterialDemand = reactiveMaterial;
   clearFrame();
   emit({ ...snapshot, stageActive: true, subscribed: false, status: "starting" });
 
@@ -164,7 +209,11 @@ export async function setSpectrumStageActive(active: boolean): Promise<void> {
     }
     unlisten = pendingCleanup;
     pendingCleanup = null;
-    await spectrumSetStageActive(true);
+    if (commandOptions) {
+      await spectrumSetStageActive(active, commandOptions);
+    } else {
+      await spectrumSetStageActive(active);
+    }
     if (token !== lifecycleToken || !snapshot.stageActive) {
       cleanupListener();
       return;
@@ -175,6 +224,8 @@ export async function setSpectrumStageActive(active: boolean): Promise<void> {
   } catch {
     pendingCleanup?.();
     if (token !== lifecycleToken) return;
+    activeStageBarDemand = false;
+    activeReactiveMaterialDemand = false;
     cleanupListener();
     clearFrame();
     emit({ ...snapshot, stageActive: false, subscribed: false, status: "unavailable" });
@@ -193,12 +244,15 @@ export function useSpectrumSnapshot(): SpectrumStoreSnapshot {
 /** Test and teardown helper; it does not issue an IPC command. */
 export function resetSpectrumStore(): void {
   lifecycleToken += 1;
+  activeStageBarDemand = false;
+  activeReactiveMaterialDemand = false;
   cleanupListener();
   clearFrame();
   currentEpoch = null;
   currentSequence = null;
   snapshot = IDLE_SNAPSHOT;
   listeners.clear();
+  resetReactiveMaterialSpectrumDemand();
 }
 
 export const spectrumStore = {

@@ -1,7 +1,9 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { SongArtistLinks } from "../artist/SongArtistLinks";
+import { SourceBadge } from "../providers/SourceBadge";
+import type { VideoPartMetadata } from "../../contracts/providers";
 
-type Caption = { id: string; title: string; artist: string; album?: string };
+type Caption = { id: string; title: string; artist: string; album?: string; video?: VideoPartMetadata };
 export function DeckCaption({ track, playlistTitle, direction }: {
   track: Caption | null; playlistTitle?: string; direction: () => number;
 }) {
@@ -20,7 +22,10 @@ export function DeckCaption({ track, playlistTitle, direction }: {
     const timer = window.setTimeout(() => setView(value => ({ ...value, previous: null })), 340);
     return () => window.clearTimeout(timer);
   }, [view.serial]);
-  const content = (value: Caption, interactive = false) => <><h1>{value.title}</h1><p>{interactive && track ? <SongArtistLinks track={value} /> : value.artist}{value.album ? ` / ${value.album}` : ""}</p></>;
+  const content = (value: Caption, interactive = false) => <>
+    <h1>{value.title}{value.id && <SourceBadge track={value} />}</h1>
+    <p>{interactive && track ? <SongArtistLinks track={value} /> : value.artist}{value.album ? ` / ${value.album}` : ""}</p>
+  </>;
   return <div className="rhine-deck-caption" style={{ "--caption-shift": `${view.direction * 12}px` } as CSSProperties}>
     <span>ARCHIVE PLAYER / 01</span>
     <div className="rhine-caption-stack" key={view.serial}>
